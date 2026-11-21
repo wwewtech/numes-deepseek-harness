@@ -20,14 +20,17 @@
     "tools/numes-free-failover.mjs",
     "cordis.patch.yml",
     "LICENSE",
-    "assets/logo.svg"
+    "assets/logo.svg",
+    "locale"
   ],
   "exports": {
     ".": {
       "default": "./tools/numes-free-failover.mjs"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./assets/logo.svg"
   },
   "type": "module",
   "dsh": {

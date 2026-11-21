@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Numes Free Models Proxy",
+    "description": "Zero-dependency local proxy wiring Numes's $0 :free model pool into DSH as an OpenAI-compatible provider. Never-give-up retries, Retry-After-aware backoff, and free-model auto-discovery."
+  }
+}

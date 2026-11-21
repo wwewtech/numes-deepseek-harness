@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Numes 免费模型代理",
+    "description": "零依赖本地代理，将 Numes 的 $0 :free 模型池接入 DSH 作为 OpenAI 兼容 Provider，含不放弃重试、Retry-After 感知退避、免费模型自动发现。"
+  }
+}
