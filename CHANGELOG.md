@@ -6,9 +6,20 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **Request-body limits** — `NUMES_PROXY_MAX_BODY_BYTES` (default 32 MiB) caps the request body; oversize bodies are rejected with `413` before any upstream call, and a stalled upload is cut by a read deadline instead of leaking a socket. `NUMES_PROXY_MAX_WAIT_MS` (default 900 s) caps the total request lifetime across all retry rounds, so an unlucky client can never sit in an endless wait.
+- **Graceful shutdown** — `SIGINT`/`SIGTERM` now close the listener, drain in-flight requests and exit cleanly with a 3 s forced-exit backstop instead of being killed mid-request.
 - **`tools/merge-providers.mjs`** — generates a `--patch` overlay preserving every provider already configured on a profile's `llm-pi-ai` row while adding `numes-free`. For profiles carrying hand-edited providers that the default bundle install would otherwise overwrite. Emit with `node tools/merge-providers.mjs --profile <name> > numes-merge.yml`, apply with `dsh --profile <name> --patch numes-merge.yml`.
 - **Bundle verification recipe** — `dsh --profile <name> --dump-config | grep -A 4 numes-free` — proves the `cordis.patch.yml` row applied to the stock `llm-pi-ai` provider list without manual profile editing. Documented in `docs/SETUP.md`, `docs/SETUP.ru.md`, `docs/SETUP.zh.md` and `README.md`.
 - Verified against DSH 0.2.2-rc.3: clean-profile install of `github:wwewtech/numes-deepseek-harness` followed by `--dump-config` prints the merged Loader view carrying `numes-free`.
+
+### Changed
+
+- **Free-guard provider block is merged, not replaced** — a caller-supplied `provider` object is now spread into the upstream request so any options it carries survive, while the `max_price {prompt: 0, completion: 0}` zero-price cap is always applied on top. Previously the caller's block would have dropped the cap.
+- `Retry-After` parsing now accepts full HTTP-dates as well as delta-seconds, and unusable values fall back to `0` rather than being ignored. Documented in `README.md`, `README.zh.md` and `tools/README.md`.
+
+### Fixed
+
+- Client disconnects mid-body no longer leave the request hanging: `req.on('aborted')` aborts the attempt immediately.
 
 ## [1.3.0] — 2026-11-19
 

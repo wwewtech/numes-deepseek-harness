@@ -109,6 +109,8 @@ catalogue discovery: every 300s from GET /models
 | `NUMES_PROXY_BACKOFF_MS` | `5000,…,300000` | Round delays; last repeats forever |
 | `NUMES_PROXY_MAX_ROUNDS` | `0` | Give up after N rounds (`0` = never) |
 | `NUMES_PROXY_DISCOVERY_MS` | `300000` | Catalogue refresh interval (`0` = off) |
+| `NUMES_PROXY_MAX_WAIT_MS` | `900000` | Total request lifetime cap (`0` = off) |
+| `NUMES_PROXY_MAX_BODY_BYTES` | `33554432` | Max request body size (32 MiB) |
 
 ## 🎯 Try it
 

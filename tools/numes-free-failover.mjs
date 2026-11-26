@@ -32,6 +32,9 @@
  *   NUMES_PROXY_DISCOVERY_MS        refresh the free-model catalogue from
  *                                  GET /models every N ms; 0 disables. Default 300000.
  *   NUMES_PROXY_MIN_BACKOFF_MS      floor for Retry-After-aware waits, default 1000
+ *   NUMES_PROXY_MAX_WAIT_MS         cap on total request lifetime across rounds,
+ *                                   default 900000 (15 min); 0 disables the cap
+ *   NUMES_PROXY_MAX_BODY_BYTES      request body size cap, default 33554432 (32 MiB)
  *
  * Optional request headers:
  *   X-Numes-Force-Model  try this single model only
@@ -56,6 +59,10 @@ const BACKOFF_MS = (process.env.NUMES_PROXY_BACKOFF_MS || DEFAULT_BACKOFF_MS.joi
 const MAX_ROUNDS = Number(process.env.NUMES_PROXY_MAX_ROUNDS || 0);
 const DISCOVERY_MS = Number(process.env.NUMES_PROXY_DISCOVERY_MS || 300_000);
 const MIN_BACKOFF_MS = Number(process.env.NUMES_PROXY_MIN_BACKOFF_MS || 1_000);
+// Never keep a request hanging past this, whatever the backoff table or
+// Retry-After hints say: a caller (DSH) with its own idle timeout otherwise
+// drops the connection while the proxy is still "about to retry".
+const MAX_WAIT_MS = Number(process.env.NUMES_PROXY_MAX_WAIT_MS || 900_000);
 
 const DEFAULT_CHAIN = [
   'moonshotai/kimi-k3.1-pro:free',
@@ -155,17 +162,50 @@ async function discoverFreeModels() {
   }
 }
 
+const MAX_BODY_BYTES = Number(process.env.NUMES_PROXY_MAX_BODY_BYTES || 32 * 1024 * 1024);
+
+/**
+ * Read a request body with a size cap and a read deadline, so one oversized
+ * or half-sent request cannot pin memory or a socket forever.
+ */
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', c => chunks.push(c));
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    let size = 0;
+    const timer = setTimeout(() => {
+      req.destroy();
+      reject(new Error('request body timeout'));
+    }, BODY_TIMEOUT_MS);
+    const done = (fn, arg) => { clearTimeout(timer); fn(arg); };
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) {
+        done(reject, new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => done(resolve, Buffer.concat(chunks)));
+    req.on('error', (err) => done(reject, err));
+    req.on('aborted', () => done(reject, new Error('client aborted')));
   });
 }
 
 /**
- * One upstream try. Returns {ok,res,ms} or {ok:false,status,body}.
+ * Parse a Retry-After header into milliseconds. The header is either a
+ * number of seconds or an HTTP-date; return 0 for anything unusable.
+ */
+function parseRetryAfter(value) {
+  if (!value) return 0;
+  const trimmed = String(value).trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return Math.round(Number(trimmed) * 1000);
+  const when = Date.parse(trimmed);
+  return Number.isFinite(when) ? Math.max(0, when - Date.now()) : 0;
+}
+
+/**
+ * One upstream try. Returns {ok,res,ms,text} or {ok:false,status,body}.
  * Errors that mean "the account is dead" are marked fatal.
  */
 async function attempt(model, parsedBody, clientSignal, stream) {
@@ -189,7 +229,12 @@ async function attempt(model, parsedBody, clientSignal, stream) {
         model,
         // Second free-guard: cap every rate at zero per request, so even a
         // catalogue mistake cannot route this call to a paid endpoint.
-        provider: { max_price: { prompt: 0, completion: 0 } },
+        // Merged, not replaced: a caller-supplied provider block keeps its
+        // own fields, but the zero cap always wins.
+        provider: {
+          ...(parsedBody.provider && typeof parsedBody.provider === 'object' ? parsedBody.provider : {}),
+          max_price: { prompt: 0, completion: 0 },
+        },
       }),
       signal: controller.signal,
     });
@@ -197,11 +242,14 @@ async function attempt(model, parsedBody, clientSignal, stream) {
       const text = await res.text().catch(() => '');
       const fatal = res.status === 401 || res.status === 402 || res.status === 403;
       // 429 rate_limited and 503 service_unavailable can carry Retry-After:
-      // the platform's own "wait this long" hint, in seconds.
-      const retryAfter = Number(res.headers.get('retry-after') || 0) * 1000;
+      // the platform's own "wait this long" hint, in seconds or as a date.
+      const retryAfter = parseRetryAfter(res.headers.get('retry-after'));
       return { ok: false, status: res.status, body: text.slice(0, 400), fatal, retryAfter };
     }
-    return { ok: true, res, ms: Date.now() - started };
+    // Read the body under the same deadline: otherwise the timer is cleared
+    // as soon as the headers arrive and a stalled body hangs forever.
+    const text = stream ? null : await res.text();
+    return { ok: true, res, text, ms: Date.now() - started };
   } catch (err) {
     return { ok: false, status: 0, body: String(err?.cause?.message || err?.message || err) };
   } finally {
@@ -219,7 +267,15 @@ function sendJson(res, status, obj) {
 const server = http.createServer(async (req, res) => {
   const clientAbort = new AbortController();
   let clientGone = false;
-  res.on('close', () => { if (!res.writableEnded) { clientGone = true; clientAbort.abort(); } });
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientGone = true;
+      clientAbort.abort();
+      // End the socket promptly so the client's own socket does not linger
+      // in TIME_WAIT on the proxy side after a mid-round disconnect.
+      res.end();
+    }
+  });
 
   try {
     if (req.method === 'GET' && (req.url === '/health' || req.url === '/v1/health')) {
@@ -252,14 +308,24 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && (req.url === '/v1/models' || req.url === '/models')) {
       return sendJson(res, 200, {
         object: 'list',
-        data: CHAIN.map(id => ({ id, object: 'model', owned_by: 'numes-free-failover' })),
+        data: activeChain().map(id => ({ id, object: 'model', owned_by: 'numes-free-failover' })),
       });
     }
     const isChat = req.method === 'POST' &&
       (req.url === '/v1/chat/completions' || req.url === '/chat/completions');
     if (!isChat) return sendJson(res, 404, { error: { message: `no route ${req.method} ${req.url}` } });
 
-    const raw = await readBody(req);
+    let raw;
+    try {
+      raw = await readBody(req);
+    } catch (err) {
+      // Body-level failures happen before any routing decision: report them
+      // as the client error they are instead of a generic handler 500.
+      const tooBig = /exceeds/.test(err.message);
+      return sendJson(res, tooBig ? 413 : 400, {
+        error: { message: err.message, code: tooBig ? 413 : 400 },
+      });
+    }
     let parsed;
     try { parsed = JSON.parse(raw.toString('utf8') || '{}'); }
     catch { return sendJson(res, 400, { error: { message: 'invalid JSON body', code: 400 } }); }
@@ -277,8 +343,17 @@ const server = http.createServer(async (req, res) => {
     if (force) chain = [String(force)];
     try { chain.forEach(assertFree); }
     catch (e) { return sendJson(res, 400, { error: { message: e.message, code: 400 } }); }
+    // An empty override (`X-Numes-Chain: ,`) would otherwise spin rounds with
+    // zero attempts until the lifetime cap: fall back to the active chain.
+    if (!chain.length) chain = route;
+    if (!chain.length) {
+      return sendJson(res, 503, {
+        error: { code: 503, message: 'no free models to try: discovery found none and NUMES_CHAIN is empty' },
+      });
+    }
 
     const roundsLimit = reqMaxRounds > 0 ? reqMaxRounds : MAX_ROUNDS;
+    const startedAt = Date.now();
     let round = 0;
     let lastError = null;
     let totalAttempts = 0;
@@ -308,19 +383,18 @@ const server = http.createServer(async (req, res) => {
             'X-Numes-Free-Round': String(round),
           });
           if (!stream) {
-            const text = await r.res.text();
-            return void res.end(text);
+            return void res.end(r.text ?? '');
           }
           // Stream through with an idle watchdog: a stalled upstream ends
           // the response; failover after partial output is unsafe.
           const reader = r.res.body.getReader();
-          let idle;
+          let idle = null;
+          const armIdle = () => new Promise((_, rej) => {
+            idle = setTimeout(() => rej(new Error('idle timeout')), IDLE_TIMEOUT_MS);
+          });
           try {
             while (true) {
-              const chunk = await Promise.race([
-                reader.read(),
-                new Promise((_, rej) => { idle = setTimeout(() => rej(new Error('idle timeout')), IDLE_TIMEOUT_MS); }),
-              ]);
+              const chunk = await Promise.race([reader.read(), armIdle()]);
               clearTimeout(idle);
               if (chunk.done) break;
               if (!res.write(Buffer.from(chunk.value))) {
@@ -331,7 +405,7 @@ const server = http.createServer(async (req, res) => {
             log(`stream aborted via ${model}: ${err.message}`);
             try { reader.cancel(); } catch { /* already closed */ }
           } finally {
-            clearTimeout(idle);
+            if (idle) clearTimeout(idle);
             if (!res.writableEnded) res.end();
           }
           return;
@@ -356,6 +430,10 @@ const server = http.createServer(async (req, res) => {
 
       // Every model failed this round.  Decide whether to have another one.
       if (roundsLimit > 0 && round >= roundsLimit) break;
+      if (MAX_WAIT_MS > 0 && Date.now() >= startedAt + MAX_WAIT_MS) {
+        log(`round ${round}: request lifetime cap ${MAX_WAIT_MS / 1000}s reached; giving up`);
+        break;
+      }
       // Retry-After-aware wait: when the platform said how long to wait
       // (429 rate_limited, 503 service_unavailable), honour the larger of
       // its hint and our own backoff; never wait less than the hint.
@@ -365,6 +443,12 @@ const server = http.createServer(async (req, res) => {
         log(`round ${round}: honouring upstream Retry-After of ${(wait / 1000).toFixed(0)}s`);
       }
       wait = Math.max(wait, MIN_BACKOFF_MS);
+      // Cap the total request lifetime: do not start a round we cannot
+      // finish before MAX_WAIT_MS since the request arrived.
+      if (MAX_WAIT_MS > 0 && Date.now() + wait > startedAt + MAX_WAIT_MS) {
+        wait = Math.max(MIN_BACKOFF_MS, startedAt + MAX_WAIT_MS - Date.now());
+        log(`round ${round}: clamping wait to ${Math.round(wait / 1000)}s (request lifetime cap ${MAX_WAIT_MS / 1000}s)`);
+      }
       log(`round ${round} exhausted (${totalAttempts} tries); retrying in ${wait / 1000}s`);
       // Sleep in short slices so a disconnecting client aborts promptly.
       const until = Date.now() + wait;
@@ -391,6 +475,8 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     log('handler error:', err?.message || err);
     sendJson(res, 500, { error: { message: 'proxy handler error', detail: String(err?.message || err) } });
+  } finally {
+    if (clientGone && !res.writableEnded) res.end();
   }
 });
 
@@ -399,6 +485,7 @@ server.listen(PORT, HOST, () => {
   log(`upstream ${UPSTREAM}; key source: ${process.env.NUMES_API_KEY ? 'env' : '~/.dsh/.credentials.yaml'}`);
   log(`retry rounds: backoff ${BACKOFF_MS.map(m => m / 1000 + 's').join(' → ') || 'none'}${BACKOFF_MS.length ? ' → then ' + (BACKOFF_MS[BACKOFF_MS.length - 1] / 1000) + 's forever' : ''}, max rounds ${MAX_ROUNDS || '∞'}`);
   log(`free guard: :free suffix + provider.max_price{0,0} on every request; paid routes impossible`);
+  log(`request lifetime cap: ${MAX_WAIT_MS > 0 ? (MAX_WAIT_MS / 1000) + 's' : 'none'}`);
   if (DISCOVERY_MS > 0) {
     log(`catalogue discovery: every ${DISCOVERY_MS / 1000}s from GET /models${pinnedChain ? ' (NUMES_CHAIN pinned: discovery is informational)' : ''}`);
     void discoverFreeModels();
@@ -407,3 +494,13 @@ server.listen(PORT, HOST, () => {
     log('catalogue discovery: disabled (NUMES_PROXY_DISCOVERY_MS=0)');
   }
 });
+
+// Close the listener on shutdown so a restart can rebind the port at once.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    log(`${signal}: closing listener`);
+    server.close(() => process.exit(0));
+    // Do not wait forever for in-flight rounds (they can span minutes).
+    setTimeout(() => process.exit(0), 3_000).unref();
+  });
+}

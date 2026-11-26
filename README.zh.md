@@ -109,6 +109,8 @@ catalogue discovery: every 300s from GET /models
 | `NUMES_PROXY_BACKOFF_MS` | `5000,…,300000` | 轮次延迟；最后一项永远重复 |
 | `NUMES_PROXY_MAX_ROUNDS` | `0` | N 轮后放弃 (`0` = 永不) |
 | `NUMES_PROXY_DISCOVERY_MS` | `300000` | 目录刷新间隔 (`0` = 关闭) |
+| `NUMES_PROXY_MAX_WAIT_MS` | `900000` | 请求总时长上限 (`0` = 关闭) |
+| `NUMES_PROXY_MAX_BODY_BYTES` | `33554432` | 请求体大小上限 (32 MiB) |
 
 ## 🎯 试用
 

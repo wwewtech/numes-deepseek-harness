@@ -117,6 +117,8 @@ Keep the original `numes` provider for direct `:free` access if you want it, and
 | `NUMES_PROXY_MAX_ROUNDS` | `0` | Give up after N rounds (`0` = never) |
 | `NUMES_PROXY_DISCOVERY_MS` | `300000` | Refresh the free-model catalogue from `GET /models` every N ms (`0` disables) |
 | `NUMES_PROXY_MIN_BACKOFF_MS` | `1000` | Floor for `Retry-After`-aware waits |
+| `NUMES_PROXY_MAX_WAIT_MS` | `900000` | Total request lifetime cap across all rounds (`0` disables) |
+| `NUMES_PROXY_MAX_BODY_BYTES` | `33554432` | Max request body size (32 MiB); larger bodies are rejected |
 
 The default chain is the nine `:free` entries observed on 17 November 2026 — but with auto-discovery on (the default) it is only the fallback until the first `GET /models` succeeds, after which routing always uses the live list. Setting `NUMES_CHAIN` pins your own order instead.
 
