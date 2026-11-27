@@ -107,6 +107,8 @@ DSH → **Settings → Models → Add model provider → Custom model API**。
 
 如果你的朋友 repo 里看到无 `:free` 后缀的 ID 还能跑，那是该运营方拿自己余额兜底的（或该账号已充值）。**不要选这些**。每跳一次都是你的额度或可能的钱。
 
+"在目录中"与"现在有响应"是两回事。2026 年 11 月 27 日通过本地代理（`GET /ping`）探测目录中的九个免费模型：八个在 120 秒期限内响应，最慢的可用模型（`dealignai/glm-5.3-flash-uncensored-fp8:free`）首个 token 需 75.1 秒；`dealignai/glm-5.3-uncensored-fp8:free` 在 120 秒内没有任何输出。参数 `?model`、`?timeout`、`?concurrency` 见 [tools/README.md](../tools/README.md)；代理按延迟对结果排序，该顺序同时就是 failover 顺序。
+
 ## 6. 第一次调用
 
 在 DSH 输入模型选择器中切到刚添加的 provider 的 `:free` 模型。发送：
@@ -151,6 +153,9 @@ NUMES_API_KEY=sk-... node tools/numes-free-failover.mjs
 ```bash
 # 代理里查看当前选中的链与护卫标志
 curl http://127.0.0.1:8787/status | jq .free,.retry
+
+# 哪些免费模型现在真的有响应（每个模型一个 token，默认 4 并发、每个上限 60s）
+curl http://127.0.0.1:8787/ping | jq '.responded, .failed'
 
 # 走代理发一次调用
 curl http://127.0.0.1:8787/v1/chat/completions \

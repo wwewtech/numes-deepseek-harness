@@ -74,6 +74,7 @@ Keep the original `numes` provider for direct `:free` access if you want it, and
 | `GET /v1/models` | The current (live-discovered) chain, so discovery in DSH succeeds |
 | `GET /health` | `lastGood`, current chain, backoff, counters — machine-readable |
 | `GET /status` | One-glance status: what we route to, the free guard, retry state |
+| `GET /ping` | Probe every free model and report which ones answer |
 
 ## Request headers (optional)
 
@@ -90,6 +91,63 @@ Keep the original `numes` provider for direct `:free` access if you want it, and
 | `X-Numes-Free-Model` | Which model actually answered |
 | `X-Numes-Free-Attempts` | Total tries across all rounds (2 = one failover) |
 | `X-Numes-Free-Round` | Which round succeeded (1 = immediate) |
+
+## Pinging every model
+
+`GET /ping` answers "which free models actually work?" in one call. It sends one 1-token chat completion to each model in the active chain (a few at a time) and reports who answered:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8787/ping |
+  Select-Object -ExpandProperty results |
+  Select-Object model, ok, status, latencyMs | Format-Table -AutoSize
+```
+
+Results from Nov 27 2026 against the nine-model catalogue, trimmed to the interesting columns and sorted the way the endpoint returns them:
+
+| model | ok | status | latencyMs |
+| --- | --- | --- | --- |
+| `z-ai/glm-5.3:free` | yes | 200 | 2509 |
+| `nvidia/nemotron-3-ultra-550b-a55b:free` | yes | 200 | 2651 |
+| `deepseek/deepseek-v4.1-flash:free` | yes | 200 | 3675 |
+| `moonshotai/kimi-k3.1-pro:free` | yes | 200 | 13023 |
+| `z-ai/glm-5.3-flash:free` | yes | 200 | 15289 |
+| `dealignai/deepseek-v4.1-flash-uncensored-fp8:free` | yes | 200 | 11911 |
+| `uniboshi/kimi-k3-abliterated-v1:free` | yes | 200 | 24009 |
+| `dealignai/glm-5.3-flash-uncensored-fp8:free` | yes | 200 | 75107 |
+| `dealignai/glm-5.3-uncensored-fp8:free` | no | 0 | 120009 |
+
+**Eight answer, one does not.** The dead one is the third dealign mirror, which produced nothing even when the deadline was raised to 120s — every other model did answer, the slowest after 75s. That gap is why the default deadline is 60s rather than the 20s this route started at: a slow-but-alive model should be reported as slow, not as broken.
+
+Query parameters:
+
+| Parameter | Effect |
+| --- | --- |
+| `?model=id:free` | Probe only this model (repeatable, comma lists accepted). Non-`:free` ids are refused exactly like chats. |
+| `?concurrency=4` | How many models to probe at once |
+| `?timeout=120000` | Per-model deadline in ms |
+| `?discover=0` | Skip the catalogue refresh that precedes a full-catalogue ping |
+
+The response always carries HTTP 200 — the report is the answer, not the status line:
+
+```json
+{
+  "ok": false,
+  "checked": 9,
+  "total": 9,
+  "pinned": false,
+  "responded": ["z-ai/glm-5.3:free", "..."],
+  "failed": ["dealignai/glm-5.3-uncensored-fp8:free"],
+  "results": [
+    { "model": "z-ai/glm-5.3:free", "ok": true, "status": 200, "latencyMs": 2509 },
+    { "model": "dealignai/glm-5.3-uncensored-fp8:free", "ok": false, "status": 0,
+      "latencyMs": 120009, "error": "no response within 60000 ms", "fatal": false }
+  ]
+}
+```
+
+`results` is ordered best-first (answering models by latency, then failures), so it doubles as a ranked failover order. Probes go through the same `attempt()` path as chats: the `:free` guard and the zero `max_price` cap apply, so a probe can never be routed to a paid endpoint. Probe counters are tracked separately (`pings`, `pingFailures`) and do not pollute the chat statistics `/status` reports.
+
+This is a health check, not a load test: four probes at a time on a free key is a modest load, and each probe costs nothing because it delivers one token of output.
 
 ## Behaviour worth knowing
 
@@ -119,6 +177,9 @@ Keep the original `numes` provider for direct `:free` access if you want it, and
 | `NUMES_PROXY_MIN_BACKOFF_MS` | `1000` | Floor for `Retry-After`-aware waits |
 | `NUMES_PROXY_MAX_WAIT_MS` | `900000` | Total request lifetime cap across all rounds (`0` disables) |
 | `NUMES_PROXY_MAX_BODY_BYTES` | `33554432` | Max request body size (32 MiB); larger bodies are rejected |
+| `NUMES_PROXY_PING_TIMEOUT_MS` | `60000` | Per-model deadline for `GET /ping` |
+| `NUMES_PROXY_PING_CONCURRENCY` | `4` | Models probed in parallel by `GET /ping` |
+| `NUMES_PROXY_PING_MAX_MODELS` | `40` | Max models probed per `GET /ping` call |
 
 The default chain is the nine `:free` entries observed on 17 November 2026 — but with auto-discovery on (the default) it is only the fallback until the first `GET /models` succeeds, after which routing always uses the live list. Setting `NUMES_CHAIN` pins your own order instead.
 

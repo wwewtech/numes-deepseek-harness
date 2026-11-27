@@ -35,11 +35,18 @@
  *   NUMES_PROXY_MAX_WAIT_MS         cap on total request lifetime across rounds,
  *                                   default 900000 (15 min); 0 disables the cap
  *   NUMES_PROXY_MAX_BODY_BYTES      request body size cap, default 33554432 (32 MiB)
+ *   NUMES_PROXY_PING_TIMEOUT_MS     per-model deadline for GET /ping, default 60000
+ *   NUMES_PROXY_PING_CONCURRENCY    models probed in parallel by GET /ping, default 4
+ *   NUMES_PROXY_PING_MAX_MODELS     max models probed per GET /ping call, default 40
  *
  * Optional request headers:
  *   X-Numes-Force-Model  try this single model only
  *   X-Numes-Chain        comma-separated chain override for this request
  *   X-Numes-Max-Rounds   per-request round limit (0 = never stop)
+ *
+ * GET /ping probes the whole free catalogue (or the models you name with
+ * ?model=) with one 1-token request each and reports who answers — the
+ * free guard and the zero price cap apply to probes exactly as to chats.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -119,6 +126,7 @@ const stats = {
   started: new Date().toISOString(),
   attempts: 0, successes: 0, failovers: 0, failures: 0,
   rounds: 0, retries: 0, lastError: null,
+  pings: 0, pingFailures: 0,
 };
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -163,6 +171,13 @@ async function discoverFreeModels() {
 }
 
 const MAX_BODY_BYTES = Number(process.env.NUMES_PROXY_MAX_BODY_BYTES || 32 * 1024 * 1024);
+// GET /ping: how long one probe may take, how many run at once, and how many
+// models a single call may probe. Probes are the cheapest real request the
+// upstream has (1 token of output), so the defaults stay gentle on a free
+// key while still answering "is anything alive?" in seconds.
+const PING_TIMEOUT_MS = Number(process.env.NUMES_PROXY_PING_TIMEOUT_MS || 60_000);
+const PING_CONCURRENCY = Number(process.env.NUMES_PROXY_PING_CONCURRENCY || 4);
+const PING_MAX_MODELS = Number(process.env.NUMES_PROXY_PING_MAX_MODELS || 40);
 
 /**
  * Read a request body with a size cap and a read deadline, so one oversized
@@ -205,15 +220,17 @@ function parseRetryAfter(value) {
 }
 
 /**
- * One upstream try. Returns {ok,res,ms,text} or {ok:false,status,body}.
+ * One upstream try. Returns {ok:true,text,ms} or {ok:false,status,body}.
  * Errors that mean "the account is dead" are marked fatal.
+ * `deadlineMs` bounds the call (headers plus body): free models can need a
+ * minute to first output, so callers say how patient they are.
  */
-async function attempt(model, parsedBody, clientSignal, stream) {
+async function attempt(model, parsedBody, clientSignal, stream, deadlineMs) {
   assertFree(model);
   const controller = new AbortController();
   const onClientAbort = () => controller.abort();
   clientSignal.addEventListener('abort', onClientAbort, { once: true });
-  const deadline = stream ? HEADER_TIMEOUT_MS : BODY_TIMEOUT_MS;
+  const deadline = deadlineMs || (stream ? HEADER_TIMEOUT_MS : BODY_TIMEOUT_MS);
   const timer = setTimeout(() => controller.abort(new Error(`no response within ${deadline} ms`)), deadline);
   const started = Date.now();
   try {
@@ -249,7 +266,7 @@ async function attempt(model, parsedBody, clientSignal, stream) {
     // Read the body under the same deadline: otherwise the timer is cleared
     // as soon as the headers arrive and a stalled body hangs forever.
     const text = stream ? null : await res.text();
-    return { ok: true, res, text, ms: Date.now() - started };
+    return { ok: true, text, ms: Date.now() - started };
   } catch (err) {
     return { ok: false, status: 0, body: String(err?.cause?.message || err?.message || err) };
   } finally {
@@ -262,6 +279,123 @@ function sendJson(res, status, obj) {
   if (res.writableEnded) return;
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(obj));
+}
+
+/**
+ * Answer "which free models actually answer?" — GET /ping.
+ *
+ * One 1-token chat request per model, a few in parallel, each under its own
+ * deadline. Probes go through the same attempt() the chat route uses, so the
+ * free-only guard and the zero price cap cannot be bypassed by this path, and
+ * no key or prompt text is ever logged. Question parameters:
+ *
+ *   ?model=id[:free][&model=...]  probe exactly these (comma lists and
+ *                                 repeated params accepted; all must be :free)
+ *   ?concurrency=N                models probed at once (default 4)
+ *   ?timeout=ms                   per-model deadline (default 60s)
+ *   ?discover=0                   skip refreshing the catalogue first
+ *
+ * Without ?model= the whole active catalogue is probed, so "did anything
+ * wake up?" is one call. HTTP is always 200: the report itself is the answer.
+ *
+ * Defaults are deliberately patient. Observed Nov 27 2026 on the default
+ * nine-model catalogue: eight answered, and the slowest one (a dealign
+ * uncensored mirror) took 75s to first output, so 60s per probe separates
+ * "slow" from "dead" without guessing — ?timeout= tightens it, and
+ * ?model= narrows the question.
+ */
+async function handlePing(req, res, url, signal) {
+  const raw = [...url.searchParams.getAll('model'), ...url.searchParams.getAll('models')]
+    .join(',').split(',').map(s => s.trim()).filter(Boolean);
+  const pinned = raw.length > 0;
+  if (pinned) {
+    try { raw.forEach(assertFree); }
+    catch (e) {
+      return sendJson(res, 400, {
+        error: { message: e.message, code: 400 },
+        hint: 'every ?model= must be a :free id, e.g. ?model=moonshotai/kimi-k3.1-pro:free',
+      });
+    }
+  }
+  const concurrency = Math.max(1, Number(url.searchParams.get('concurrency')) || PING_CONCURRENCY);
+  const timeoutMs = Math.max(1, Number(url.searchParams.get('timeout')) || PING_TIMEOUT_MS);
+  const discover = url.searchParams.get('discover') !== '0';
+
+  const startedAt = Date.now();
+  // No pinned list: first refresh the catalogue (unless told not to), so the
+  // result reflects what the key can see right now, not a stale chain.
+  if (!pinned && discover && !autoChain && !pinnedChain) {
+    log('ping: catalogue empty, refreshing before probing');
+    await discoverFreeModels();
+  }
+  const requested = pinned ? raw : activeChain();
+  const truncated = requested.slice(0, Math.max(1, PING_MAX_MODELS));
+  const models = truncated.filter(id => typeof id === 'string' && id.endsWith(':free'));
+  if (!models.length) {
+    return sendJson(res, 503, {
+      ok: false,
+      error: 'no free models to probe: discovery found none and NUMES_CHAIN is empty',
+    });
+  }
+
+  log(`ping: probing ${models.length} free model(s), ${concurrency} at a time, ${timeoutMs}ms each`);
+  const results = new Array(models.length);
+  let next = 0;
+  const clientAbort = new AbortController();
+  const onClientGone = () => clientAbort.abort();
+  res.on('close', () => { if (!res.writableEnded) onClientGone(); });
+  const started = Date.now();
+  const worker = async () => {
+    while (Date.now() - startedAt < timeoutMs * 4) {
+      const i = next++;
+      if (i >= models.length) return;
+      const model = models[i];
+      const before = Date.now();
+      const r = await attempt(
+        model,
+        { max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] },
+        clientAbort.signal,
+        false,
+        timeoutMs,
+      );
+      results[i] = r.ok
+        ? { model, ok: true, status: 200, latencyMs: r.ms }
+        : {
+            model,
+            ok: false,
+            status: r.status,
+            latencyMs: Date.now() - before,
+            error: String(r.body || '').slice(0, 160),
+            fatal: r.fatal === true,
+            retryAfterMs: r.retryAfter || null,
+          };
+      // Count probes separately: they are not chat traffic, and /status must
+      // keep reporting the failover engine's own numbers.
+      stats.pings++;
+      if (!r.ok) stats.pingFailures++;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, models.length) }, worker));
+  res.off('close', onClientGone);
+
+  const responded = results.filter(Boolean).filter(r => r.ok).map(r => r.model);
+  const failed = results.filter(Boolean).filter(r => !r.ok).map(r => r.model);
+  return sendJson(res, 200, {
+    ok: failed.length === 0,
+    checked: results.filter(Boolean).length,
+    total: models.length,
+    truncated: results.filter(Boolean).length < models.length,
+    pinned,
+    concurrency,
+    timeoutMs,
+    responded,
+    failed,
+    // Fastest first: the order worth trying them in.
+    results: results.filter(Boolean).sort((a, b) => (b.ok - a.ok) || (a.latencyMs - b.latencyMs)),
+    durationMs: Date.now() - startedAt,
+    at: new Date().toISOString(),
+    note: 'each probe is one 1-token chat completion: a free model that answers is routed-ready, a failed probe costs nothing',
+  });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -310,6 +444,11 @@ const server = http.createServer(async (req, res) => {
         object: 'list',
         data: activeChain().map(id => ({ id, object: 'model', owned_by: 'numes-free-failover' })),
       });
+    }
+    if (req.method === 'GET' && (req.url === '/ping' || req.url === '/v1/ping' || req.url.startsWith('/ping?') || req.url.startsWith('/v1/ping?'))) {
+      const url = new URL(req.url, `http://${req.headers.host || `127.0.0.1:${PORT}`}`);
+      return void handlePing(req, res, url, clientAbort.signal)
+        .catch(err => sendJson(res, 500, { ok: false, error: String(err?.message || err) }));
     }
     const isChat = req.method === 'POST' &&
       (req.url === '/v1/chat/completions' || req.url === '/chat/completions');

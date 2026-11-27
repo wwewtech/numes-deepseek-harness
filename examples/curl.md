@@ -112,6 +112,23 @@ curl -s http://127.0.0.1:8787/health | jq '.chain|length, .stats'
 curl -s http://127.0.0.1:8787/v1/models | jq -r '.data[].id'
 ```
 
+## 8. Which free models answer right now
+
+One probe per model, four at a time, each under its own deadline. The reply is always HTTP 200 — the report itself is the answer, even when nothing responds:
+
+```bash
+# whole catalogue, ranked fastest-first
+curl -s http://127.0.0.1:8787/ping | jq '.responded, .failed'
+
+# just the names and latencies
+curl -s "http://127.0.0.1:8787/ping" | jq -r '.results[] | "\(.ok) \(.latencyMs) \(.model)"'
+
+# one model, longer deadline, wider pool
+curl -s "http://127.0.0.1:8787/ping?model=z-ai/glm-5.3:free&timeout=120000&concurrency=8" | jq
+```
+
+`responded` + `failed` always equal `checked`. No key, prompt or upstream body reaches the log — only model, status and latency are reported.
+
 ## Common answers
 
 | Status | `error_type` | Meaning |

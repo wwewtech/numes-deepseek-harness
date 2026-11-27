@@ -19,6 +19,7 @@ const PORT = 18789;
 const HOST = '127.0.0.1';
 const BASE = `http://${HOST}:${PORT}`;
 let proc;
+let proxyLog = '';
 
 before(async () => {
   proc = spawn(process.execPath, [proxyPath], {
@@ -31,6 +32,8 @@ before(async () => {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  proc.stdout.on('data', c => { proxyLog += c.toString(); });
+  proc.stderr.on('data', c => { proxyLog += c.toString(); });
   // wait for listen
   const start = Date.now();
   let ok = false;
@@ -116,4 +119,59 @@ test('invalid JSON body returns 400 before upstream call', async () => {
   assert.equal(res.status, 400);
   const json = await res.json();
   assert.equal(json.error.code, 400);
+});
+
+test('GET /ping reports every free model, ?model= pins the list', async () => {
+  const res = await fetch(`${BASE}/ping?model=test/model-a:free,test/model-b:free`);
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.ok, false); // dummy key: both probes must fail
+  assert.equal(json.checked, 2);
+  assert.equal(json.total, 2);
+  assert.deepEqual(json.responded, []);
+  assert.deepEqual(json.failed, ['test/model-a:free', 'test/model-b:free']);
+  assert.equal(json.results.length, 2);
+  assert.equal(json.pinned, true);
+  assert.ok(json.results.every(r => r.ok === false && r.model.startsWith('test/')));
+  assert.ok(Date.parse(json.at) > 0);
+});
+
+test('GET /ping honours ?concurrency and a short ?timeout without hanging', async () => {
+  const started = Date.now();
+  const res = await fetch(`${BASE}/v1/ping?concurrency=2&timeout=1500`);
+  const json = await res.json();
+  assert.equal(res.status, 200);
+  assert.ok(json.concurrency === 2);
+  assert.ok(json.timeoutMs === 1500);
+  assert.equal(json.checked, 2);
+  // 2 models at once under a 1.5s deadline: the whole call must be bounded.
+  assert.ok(Date.now() - started < 30_000);
+});
+
+test('GET /ping refuses non-free ids with the same guard as chats', async () => {
+  const res = await fetch(`${BASE}/ping?model=moonshotai/kimi-k3.1-pro`);
+  assert.equal(res.status, 400);
+  const json = await res.json();
+  assert.ok(/non-free/.test(json.error.message));
+});
+
+test('GET /ping on a pinned whole catalogue probes the active chain', async () => {
+  const res = await fetch(`${BASE}/ping?discover=0`);
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.pinned, false);
+  assert.equal(json.total, 2);
+  assert.equal(json.checked, 2);
+});
+
+test('GET /ping does not leak upstream bodies or the key into the log', async () => {
+  const res = await fetch(`${BASE}/ping?model=test/model-a:free`);
+  const json = await res.json();
+  assert.equal(res.status, 200);
+  const r = json.results[0];
+  assert.equal(r.model, 'test/model-a:free');
+  assert.equal(typeof r.latencyMs, 'number');
+  assert.ok(String(r.error || '').length < 200);
+  const log = proxyLog;
+  assert.ok(!/sk-test-dummy-not-a-real-key/.test(log), 'key must never be logged');
 });

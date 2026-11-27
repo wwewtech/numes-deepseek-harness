@@ -61,6 +61,20 @@ node tools\numes-free-failover.mjs
 
 Проверено: при недоступной первой модели запрос ушёл на следующую и вернулся с `cost: 0`.
 
+### Проверить, какие модели отвечают
+
+Чтобы не гадать, какая из `:free` моделей сейчас жива, есть `GET /ping` — он по одному короткому запросу на каждую модель (параллельно 4, каждая со своим сроком) и возвращает, кто ответил, а кто нет, и за сколько:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8787/ping |
+  Select-Object -ExpandProperty results |
+  Select-Object model, ok, status, latencyMs | Format-Table -AutoSize
+```
+
+Замер 27 ноября 2026 по девяти моделям цепочки ответили восемь, не ответила одна dealign-зеркалка (даже при сроке 120 с). Живая, но медленная модель ответила за 75 с — поэтому срок на модель по умолчанию 60 с (`NUMES_PROXY_PING_TIMEOUT_MS`), а не 20 с. Это проверка живости, а не нагрузочный тест: четыре зонда на бесплатный ключ — скромная нагрузка, а доставленный токен ничего не стоит.
+
+Можно сузить вопрос: `?model=z-ai/glm-5.3:free` — одна модель, `?timeout=120000` — увеличить срок, `?concurrency=4` — сколько зондов одновременно. Платная (не `:free`) модель к пути пинга не допускается ровно так же, как к чату: guard тот же, нулевой `max_price` применяется тот же. Результаты отсортированы по задержке — быстрые впереди, и этот же порядок задаёт цепочку перебора.
+
 ## Официальные источники
 
 [Numes keys](https://numes.ai/docs/account/api-keys) · [Free models](https://numes.ai/docs/models#free-models) · [DSH models & UI installation](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md) · [Numes errors](https://numes.ai/docs/api-reference/errors)

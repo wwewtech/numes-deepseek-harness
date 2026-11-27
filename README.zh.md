@@ -40,6 +40,7 @@
 | 🚫 **智能中止** | `401`/`402`/`403`（密钥失效、无余额）立即停止轮次 — 重试被拒绝的密钥纯属无效噪音。 |
 | 🔒 **付费模型防护** | 误发 `moonshotai/kimi-k3.1-pro` (付费) 而非 `...:free`？瞬间返回 `400`，流量不出本机。 |
 | 📊 **`/status` 仪表盘** | 单次请求显示防护状态、实时链、重试状态及所有计数器。 |
+| 🛰️ **`/ping` 健康探测** | 一次请求探测所有免费模型，报告哪些模型有响应及延迟。 |
 | 🧩 **零依赖** | 单个 `.mjs` 文件，Node 18+，无需 `npm install`。密钥从 DSH 自身凭据存储读取。 |
 
 ## 🚀 快速开始 (2 分钟)
@@ -118,6 +119,9 @@ catalogue discovery: every 300s from GET /models
 # 代理状态
 curl http://127.0.0.1:8787/status | jq .free,.retry
 
+# 现在哪些免费模型真的有响应？
+curl http://127.0.0.1:8787/ping | jq '.responded, .failed'
+
 # 真实免费请求
 curl http://127.0.0.1:8787/v1/chat/completions \
   -H 'Content-Type: application/json' \
@@ -132,6 +136,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - **`$0` ≠ 无限。** 免费报价随供应商价格出现和消失；自动发现保持列表最新但无法凭空创造容量。如果所有免费报价都没了，轮次会**诚实地**持续失败。
 - **`$0` ≠ 即时。** 免费池首 token 测得 50–85s（短 ping：~3–8s）。设置充足的 `max_tokens` (1500+) — 推理 token 吃预算，`max_tokens: 40` 会导致空回答并 `finish_reason: "length"`。
 - **`$0` ≠ 隐私。** 供应商自行声明数据政策；发送机密前请阅读。代理本身从不记录你的密钥或提示词。
+- **并非每个免费报价现在都可用。** 2026 年 11 月 27 日探测：九个目录模型中八个有响应，一个 dealign 镜像始终没有；最慢的可用模型首 token 需 75s。`GET /ping` 告诉你哪个是哪个，故障转移顺序也按它排列。
 - **非 Numes 或 DeepSeek 产品。** 独立胶水层，在 DSH Desktop 0.2.2-rc.3 + USD 密钥上验证 (17 Nov 2026)。DSH rc.4/rc.5 仅改变服务端搜索和修复，不影响本仓库文档的 provider 设置。
 
 ## 🖼️ 视觉预览
@@ -175,6 +180,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - 未提交 Numes 密钥（或 GitHub token）；
 - 每个配置仅列出 `:free` Numes id；
 - 源码仍包含 guard、`max_price`、backoff、`Retry-After`、discovery、fatal-abort 代码。
+- **5 个 ping 测试**：`/ping` 探测整个固定链、尊重 `?concurrency` 与 `?timeout`、以同样的 guard 拒绝非 free id、且从不把上游响应体或密钥泄漏到日志。
 
 本地运行相同检查：
 
