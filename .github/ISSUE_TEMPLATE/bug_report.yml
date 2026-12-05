@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in the proxy, docs, or install flow is broken
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Never paste your Numes key, full prompts, or unredacted logs.**
+        A `:free` probe result helps a lot — it shows which offers your key can actually reach right now.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did you get instead?
+      placeholder: "The proxy returned ... / the guide says ... but ..."
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: DSH version, OS, Node version
+      placeholder: "DSH Desktop 0.2.2-rc.5 · Windows 11 · Node 24.13.0"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant proxy output
+      description: From `node tools/numes-free-failover.mjs`. Redact the key, prompts, and account data.
+      render: text
+  - type: textarea
+    id: ping
+    attributes:
+      label: Probe result
+      description: Output of `curl -s http://127.0.0.1:8787/ping | jq '.checked, .total, .responded, .failed'`
+      render: json
+  - type: input
+    id: request-id
+    attributes:
+      label: Numes X-Request-Id
+      description: If the problem involved an upstream response, quote it from the response headers (not the key).
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety
+      options:
+        - label: I have not included an API key, token, private prompt, or unredacted account data.
+          required: true

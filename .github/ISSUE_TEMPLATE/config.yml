@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: https://github.com/wwewtech/numes-deepseek-harness/security/advisories/new
+    about: Report a leaked secret privately. Revoke the key first; do not open a public issue.
+  - name: Numes API status and docs
+    url: https://numes.ai/docs
+    about: Upstream free-model rules, errors, and provider data policies.
+  - name: DeepSeek Harness docs
+    url: https://github.com/deepseek-ai/deepseek-harness
+    about: DSH installation, profiles, and provider configuration.

@@ -12,7 +12,7 @@
 [![Node 18+](https://img.shields.io/badge/node-18%2B-339933.svg)](https://nodejs.org)
 [![Numes API](https://img.shields.io/badge/Numes-%240%20free%20route-8b5cf6.svg)](https://numes.ai/docs/models#free-models)
 
-[English](README.md) · **中文** · [完整设置指南 (EN)](docs/SETUP.md) · [完整设置指南 (RU)](docs/SETUP.ru.md) · [更新日志](CHANGELOG.md)
+[English](README.md) · [Русский](README.ru.md) · **中文** · [完整设置指南 (EN)](docs/SETUP.md) · [完整设置指南 (RU)](docs/SETUP.ru.md) · [完整设置指南 (中文)](docs/SETUP.zh.md) · [更新日志](CHANGELOG.md)
 
 <sub>已收录于 [vvlife/awesome-deepseek-harness-plugins](https://github.com/vvlife/awesome-deepseek-harness-plugins)。独立项目 — 非 DeepSeek 或 Numes 官方产品。</sub>
 
@@ -56,7 +56,7 @@ node tools/numes-free-failover.mjs
 ```
 
 ```text
-listening on http://127.0.0.1:8787 (chain of 9 free models)
+listening on http://127.0.0.1:8787 (chain of 2 free models)
 free guard: :free suffix + provider.max_price{0,0} on every request; paid routes impossible
 catalogue discovery: every 300s from GET /models
 ```
@@ -87,7 +87,7 @@ catalogue discovery: every 300s from GET /models
                     │  guard: id ends with ":free"?   │── no ──▶ 400 refused
                     │  guard: max_price {0,0} always  │
                     │                                 │
-                    │  chain: 9 free models           │
+                    │  chain: live, auto-discovered   │
                     │  (auto-discovered, sticky)      │
                     │                                 │
                     │  all failed? ─▶ wait ─▶ retry   │
@@ -98,7 +98,7 @@ catalogue discovery: every 300s from GET /models
                     └─────────────────────────────────┘
                                       │  Bearer key (never logged)
                                       ▼
-                     Numes API ──▶ amazee.ai :free pool ──▶ $0
+                     Numes API ──▶ free providers ──▶ $0
 ```
 
 ## 🎛️ 调优

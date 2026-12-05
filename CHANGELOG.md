@@ -6,6 +6,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **Community files** — `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), GitHub issue forms for bug reports and feature requests, a PR checklist, and `config.yml` routing security reports to private advisories instead of public issues. The bug form asks for `GET /ping` output and the Numes `X-Request-Id`, and requires a confirmation that no key, prompt, or account data was pasted — a public issue is the most likely place for someone to leak a key by accident.
+
 - **`GET /ping` (also `/v1/ping`)** — probe every free model in one call and report which answer. One 1-token chat per model, 4 in parallel by default, each under its own deadline; the reply is always HTTP 200 with `ok`, `checked`, `total`, `truncated`, `responded`, `failed`, `results[]` (model, ok, status, latencyMs, error), `suggestedChain` and `durationMs`. Parameters: `?model=id:free[,…]` (repeatable; non-`:free` ids refused by the same guard as chats), `?concurrency=4` (clamped to 32), `?timeout=ms` (clamped to 10 min), `?discover=0` to skip the catalogue refresh. Probes run through the same `attempt()` as chats, so the `:free` guard and the zero `max_price` cap still hold and nothing can be routed to a paid endpoint; probe counters (`pings`, `pingFailures`) are kept apart from the chat statistics `/status` reports. No key or prompt text is logged. Integration tests cover shape, the suggested order, concurrency/timeout clamping, the free guard, the pinned-catalogue path and log hygiene.
 - **Ping honesty fixes** — `truncated` now means "models were omitted" (it previously never fired, comparing a probe count with the already-probed list); `total` reports the full catalogue size before the `NUMES_PROXY_PING_MAX_MODELS` cap. `?concurrency` is clamped to 32 and `?timeout` to 10 minutes so a typo cannot open an unbounded fan-out or stall a caller for hours. Probes no longer stop after `timeoutMs × 4` of wall clock (which silently skipped models on long sweeps), and a full-catalogue ping now really refreshes the catalogue first unless `?discover=0` is given — previously the refresh only ran when the chain was empty.
 - **Request-body limits** — `NUMES_PROXY_MAX_BODY_BYTES` (default 32 MiB) caps the request body; oversize bodies are rejected with `413` before any upstream call, and a stalled upload is cut by a read deadline instead of leaking a socket. `NUMES_PROXY_MAX_WAIT_MS` (default 900 s) caps the total request lifetime across all retry rounds, so an unlucky client can never sit in an endless wait.
@@ -24,6 +26,11 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Client disconnects mid-body no longer leave the request hanging: `req.on('aborted')` aborts the attempt immediately.
+- **Healthcheck no longer opens an issue every hour.** The failure handler ran even when the `NUMES_HEALTHCHECK_KEY` secret was absent — every scheduled run was a "skipped" verification, yet a failure would have filed a duplicate issue hourly. It now requires `verify == 'true'` and checks for an existing open `healthcheck` issue before creating one.
+
+### Removed
+
+- `.announcements.md` (personal Reddit/HN drafts) is no longer tracked and is git-ignored; the check script now fails if that ignore rule disappears.
 
 ## [1.3.0] — 2026-11-19
 

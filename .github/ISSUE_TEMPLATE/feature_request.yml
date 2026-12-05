@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an improvement to the proxy, docs, or bundle
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the situation, not just the desired feature.
+      placeholder: "When the free catalogue shrinks, I have to ..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What should the proxy or docs do? Keep the free-only guarantee in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints
+      options:
+        - label: This does not require paid endpoints, bypassing quotas/rate limits, or logging keys.
+          required: true

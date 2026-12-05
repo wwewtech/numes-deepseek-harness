@@ -13,3 +13,6 @@ tmp-test/
 
 # This repo publishes documentation only; local profiles stay outside it
 .profiles/
+
+# Personal drafts and working notes (not for the public repo)
+.announcements.md

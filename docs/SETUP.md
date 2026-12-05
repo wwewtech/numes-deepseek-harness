@@ -48,7 +48,7 @@ dsh --profile <your-profile> --patch numes-merge.yml web
 
 The overlay lands in the user patch layer (above bundles), so later bundle updates cannot wipe your custom providers. The helper reads the live composed config via `dsh --dump-config` and re-emits it with `numes-free` appended.
 
-Verified 17 November 2026 on DSH Desktop 0.2.2-rc.3, Windows, a USD Numes key. Re-verified 18 November 2026: DSH rc.4/rc.5 only changed server-side search and bug fixes — the provider configuration flow and keys handling described below are unchanged. This is a configuration guide, **not a DSH plugin**, and it does not run an installer against your profile. It is independent of both services.
+Verified 17 November 2026 on DSH Desktop 0.2.2-rc.3, Windows, a USD Numes key. Re-verified 18 November 2026: DSH rc.4/rc.5 only changed server-side search and bug fixes — the provider configuration flow and keys handling described below are unchanged. This guide shows the manual GUI path and does not change your profile by itself; it is independent of both services. The repo can *also* be installed as a DSH bundle (`dsh plugin add ...`), which is the fast track in step 8.3 — the manual path here is for people who want to see every setting before trusting an installer.
 
 > Existing DSH + existing key? Start at [step 3](#3-create-an-inference-key).
 > Already configured but `QUOTA` / `402` appear? Jump to [step 5, `:free`](#5-select-free-models).

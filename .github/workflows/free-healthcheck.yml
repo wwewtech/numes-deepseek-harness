@@ -114,14 +114,25 @@ jobs:
           retention-days: 7
 
       - name: Create issue on failure (only on schedule)
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && github.event_name == 'schedule' && steps.cfg.outputs.verify == 'true'
         uses: actions/github-script@v7
         with:
           script: |
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'healthcheck',
+            });
+            const title = '🚨 Free-model healthcheck failed';
+            if (issues.some(issue => issue.title === title)) {
+              core.info('open healthcheck issue already exists; not creating a duplicate');
+              return;
+            }
             await github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              title: '🚨 Free-model healthcheck failed',
+              title,
               body: `Run ${process.env.GITHUB_RUN_ID} failed. See logs.`,
               labels: ['infra', 'healthcheck'],
             });

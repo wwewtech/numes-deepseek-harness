@@ -12,7 +12,7 @@
 [![Node 18+](https://img.shields.io/badge/node-18%2B-339933.svg)](https://nodejs.org)
 [![Numes API](https://img.shields.io/badge/Numes-%240%20free%20route-8b5cf6.svg)](https://numes.ai/docs/models#free-models)
 
-[English](README.md) · **Русский** · **中文** · [Full setup (EN)](docs/SETUP.md) · [Full setup (RU)](docs/SETUP.ru.md) · [Full setup (中文)](docs/SETUP.zh.md) · [Changelog](CHANGELOG.md)
+[English](README.md) · [Русский](README.ru.md) · [中文](README.zh.md) · [Full setup (EN)](docs/SETUP.md) · [Full setup (RU)](docs/SETUP.ru.md) · [Full setup (中文)](docs/SETUP.zh.md) · [Changelog](CHANGELOG.md)
 
 <sub>Listed in [vvlife/awesome-deepseek-harness-plugins](https://github.com/vvlife/awesome-deepseek-harness-plugins). Independent project — not affiliated with DeepSeek or Numes.</sub>
 
@@ -45,7 +45,7 @@
 
 ## 🚀 Quick start (2 minutes)
 
-> Prefer installing as a DSH bundle? `dsh plugin --profile <your-profile> add github:wwewtech/numes-deepseek-harness` — the bundle merges `cordis.patch.yml` into the profile and registers the `numes-free` provider for you. You still need to run the proxy below. **Note**: the loader semantics replace the matched `llm-pi-ai` row's `config` wholesale — existing hand-edited providers on that row will be overwritten. Use `node tools/merge-providers.mjs --profile <name> > numes-merge.yml` + `dsh --patch numes-merge.yml` to preserve them. Verify with `dsh --profile <your-profile> --dump-config | grep -A 4 "numes-free"`. Verify without manual edits: `dsh --profile <your-profile> --dump-config | grep -A 4 numes-free` — expected: the provider printed by the Loader.
+> Prefer installing as a DSH bundle? `dsh plugin --profile <your-profile> add github:wwewtech/numes-deepseek-harness` — the bundle merges `cordis.patch.yml` into the profile and registers the `numes-free` provider for you. You still need to run the proxy below. **Note**: the loader semantics replace the matched `llm-pi-ai` row's `config` wholesale — existing hand-edited providers on that row will be overwritten. Use `node tools/merge-providers.mjs --profile <name> > numes-merge.yml` + `dsh --patch numes-merge.yml` to preserve them. Verify with `dsh --profile <your-profile> --dump-config | grep -A 4 numes-free` — expected: the provider printed by the Loader.
 
 **1.** Create a Numes **inference key** at [numes.ai/dashboard/keys](https://numes.ai/dashboard/keys) (currency is permanent; free requests need a verified email).
 
@@ -56,7 +56,7 @@ node tools/numes-free-failover.mjs
 ```
 
 ```text
-listening on http://127.0.0.1:8787 (chain of 9 free models)
+listening on http://127.0.0.1:8787 (chain of 2 free models)
 free guard: :free suffix + provider.max_price{0,0} on every request; paid routes impossible
 catalogue discovery: every 300s from GET /models
 ```
@@ -87,7 +87,7 @@ catalogue discovery: every 300s from GET /models
                     │  guard: id ends with ":free"?   │── no ──▶ 400 refused
                     │  guard: max_price {0,0} always  │
                     │                                 │
-                    │  chain: 9 free models           │
+                    │  chain: live, auto-discovered   │
                     │  (auto-discovered, sticky)      │
                     │                                 │
                     │  all failed? ─▶ wait ─▶ retry   │
@@ -98,7 +98,7 @@ catalogue discovery: every 300s from GET /models
                     └─────────────────────────────────┘
                                       │  Bearer key (never logged)
                                       ▼
-                     Numes API ──▶ amazee.ai :free pool ──▶ $0
+                     Numes API ──▶ free providers ──▶ $0
 ```
 
 ## 🎛️ Tuning
@@ -112,6 +112,14 @@ catalogue discovery: every 300s from GET /models
 | `NUMES_PROXY_DISCOVERY_MS` | `300000` | Catalogue refresh interval (`0` = off) |
 | `NUMES_PROXY_MAX_WAIT_MS` | `900000` | Total request lifetime cap (`0` = off) |
 | `NUMES_PROXY_MAX_BODY_BYTES` | `33554432` | Max request body size (32 MiB) |
+| `NUMES_PROXY_HEADER_TIMEOUT_MS` | `180000` | Per-attempt wait for response headers |
+| `NUMES_PROXY_BODY_TIMEOUT_MS` | `300000` | Per-attempt wait for body (non-streaming) |
+| `NUMES_PROXY_IDLE_TIMEOUT_MS` | `120000` | Streaming idle gap before abort |
+| `NUMES_PROXY_MIN_BACKOFF_MS` | `1000` | Floor for `Retry-After`-driven waits |
+| `NUMES_PROXY_PING_TIMEOUT_MS` | `60000` | `GET /ping` per-model deadline |
+| `NUMES_PROXY_PING_CONCURRENCY` | `4` | `GET /ping` parallel probes (clamped to 32) |
+| `NUMES_PROXY_PING_MAX_MODELS` | `40` | Max models probed per `/ping` call |
+| `NUMES_UPSTREAM` | `https://api.numes.ai/api/v1` | Upstream base URL |
 
 ## 🎯 Try it
 
@@ -185,8 +193,7 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which ve
 - each config lists only `:free` Numes ids;
 - the source still contains the guard, `max_price`, backoff, `Retry-After`, discovery, and fatal-abort code the README advertises;
 - the **root `package.json`** declares `dsh.bundle.patch`, `.dsh-plugin/manifest.json` references a real `cordis.patch.yml`, and the listed entry file exists;
-- **7 integration tests** (`tests/proxy.test.mjs`) covering the guard, `/health`, `/status`, `/v1/models`, chain override, unknown routes and bad JSON.
-- **6 ping tests** on top of those: `/ping` probes the whole pinned chain, returns a `suggestedChain` order, clamps `?concurrency`/`?timeout` to safe bounds, refuses non-free ids with the same guard, and never leaks upstream bodies or the key into the log.
+- **13 integration tests** (`tests/proxy.test.mjs`) covering the guard, `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, and the whole `/ping` surface — including `suggestedChain` ordering, `?concurrency`/`?timeout` clamping, and proof that neither the key nor an upstream body reaches the log.
 
 Run the same checks locally:
 

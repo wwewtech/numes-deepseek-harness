@@ -1,9 +1,9 @@
 # Numes → DeepSeek Harness
 
 **Начните установку здесь: [полный пошаговый гайд](docs/SETUP.ru.md).**
-English: [README.md](README.md) · [Full guide](docs/SETUP.md)
+[English](README.md) · [中文](README.zh.md) · [Full guide (EN)](docs/SETUP.md) · [完整设置指南 (中文)](docs/SETUP.zh.md)
 
-Это не плагин, а доcументированный способ добавить Numes в уже существующий DSH через `Settings → Models` с маршрутом `llm-pi-ai`.
+Два способа: настроить Numes в уже существующем DSH через `Settings → Models` с маршрутом `llm-pi-ai` — или поставить репозиторий как DSH bundle одной командой. Локальный прокси ниже нужен только для автоматического перебора бесплатных моделей.
 
 **Установка одной командой как DSH bundle:**
 ```
@@ -23,7 +23,7 @@ dsh plugin --profile desktop add github:wwewtech/numes-deepseek-harness
 4. **Fetch available models** → выберите записи **`:free`** → **Update list** → сохраните.
 5. В пикере выберите `numes / moonshotai/kimi-k3.1-pro:free`; отправьте `Ответь ровно одним словом: PONG`.
 
-**Плагин и дополнительный баланс не нужны.** Нужны DSH, Numes account с подтверждённым email и inference-ключ.
+**Дополнительный баланс не нужен.** Нужны DSH, аккаунт Numes с подтверждённым email и inference-ключ. Ставить bundle необязательно: обе схемы (GUI и bundle) описаны выше и в [полном гайде](docs/SETUP.ru.md).
 
 ## Не ошибитесь в ID
 
