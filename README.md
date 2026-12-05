@@ -136,7 +136,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - **`$0` ≠ unlimited.** Free offers appear and vanish with provider prices; auto-discovery keeps the list current but cannot conjure capacity. If every free offer is gone, rounds keep failing *honestly*.
 - **`$0` ≠ instant.** The free pool measured 50–85s to first token (short pings: ~3–8s). Set a generous `max_tokens` (1500+) — reasoning tokens eat the budget, and `max_tokens: 40` yields an empty answer with `finish_reason: "length"`.
 - **`$0` ≠ private.** Providers declare their own data policies; read them before sending secrets. The proxy itself never logs your key or prompts.
-- **Not every free offer works today.** Probed on 27 Nov 2026, eight of the nine catalogue models answered and one dealign mirror never did; the slowest alive model needed 75s to first output. `GET /ping` tells you which is which; its `suggestedChain` field is the latency-ranked order to paste into `NUMES_CHAIN` if you want to route that way.
+- **The free catalogue shrinks.** On 27 Nov 2026 eight of the nine listed models answered (slowest 75s); by 5 Dec 2026 `GET /models` carried only **two** `:free` ids, and both answered in ~2.2s — the other eight now fail in about a second with `503 no provider` or `404 no endpoints`. `GET /ping` tells you which is which; its `suggestedChain` field is the latency-ranked order to paste into `NUMES_CHAIN` if you want to route that way.
 - **Not a Numes or DeepSeek product.** Independent glue, verified on DSH Desktop 0.2.2-rc.3 with a USD key on 17 Nov 2026. DSH rc.4/rc.5 only change server-side search and bug fixes, not the provider setup this repo documents.
 
 ## 🖼️ Visual tour

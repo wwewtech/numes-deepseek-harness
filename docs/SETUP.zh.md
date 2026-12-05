@@ -107,7 +107,7 @@ DSH → **Settings → Models → Add model provider → Custom model API**。
 
 如果你的朋友 repo 里看到无 `:free` 后缀的 ID 还能跑，那是该运营方拿自己余额兜底的（或该账号已充值）。**不要选这些**。每跳一次都是你的额度或可能的钱。
 
-"在目录中"与"现在有响应"是两回事。2026 年 11 月 27 日通过本地代理（`GET /ping`）探测目录中的九个免费模型：八个在 120 秒期限内响应，最慢的可用模型（`dealignai/glm-5.3-flash-uncensored-fp8:free`）首个 token 需 75.1 秒；`dealignai/glm-5.3-uncensored-fp8:free` 在 120 秒内没有任何输出。参数 `?model`、`?timeout`、`?concurrency` 见 [tools/README.md](../tools/README.md)；结果按延迟排序，响应中的 `suggestedChain` 就是同一顺序，可固定到 `NUMES_CHAIN` —— 代理本身不会根据 ping 重排实时链路。
+"在目录中"与"现在有响应"是两回事。2026 年 11 月 27 日通过本地代理（`GET /ping`）探测目录中的九个免费模型：八个在 120 秒期限内响应，最慢的可用模型（`dealignai/glm-5.3-flash-uncensored-fp8:free`）首个 token 需 75.1 秒；`dealignai/glm-5.3-uncensored-fp8:free` 在 120 秒内没有任何输出。**免费集合随后缩小了**：2026 年 12 月 5 日复查时，`GET /models` 共 334 个 ID，其中只有两个带 `:free`（`amazon/ergo-1.0:free`、`deepseek/deepseek-v4.1-flash:free`），均在约 2.2 秒内响应；其余八个 November ID 中六个返回 `503 no provider is available`，两个返回 `404 no endpoints found`，都在约 1 秒内失败。参数 `?model`、`?timeout`、`?concurrency` 见 [tools/README.md](../tools/README.md)；结果按延迟排序，响应中的 `suggestedChain` 就是同一顺序，可固定到 `NUMES_CHAIN` —— 代理本身不会根据 ping 重排实时链路。
 
 ## 6. 第一次调用
 

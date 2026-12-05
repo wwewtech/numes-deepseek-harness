@@ -129,6 +129,8 @@ curl -s "http://127.0.0.1:8787/ping?model=z-ai/glm-5.3:free&timeout=120000&concu
 
 `responded` + `failed` always equal `checked`. No key, prompt or upstream body reaches the log — only model, status and latency are reported.
 
+The roster changes without warning. Two probes on 5 Dec 2026: of ten free-looking ids, only `amazon/ergo-1.0:free` and `deepseek/deepseek-v4.1-flash:free` answered (200, ~2.2s); six returned 503 and two 404 in about a second. Read `status` before treating a model as dead — a `503` with no provider is an offer problem, not a timeout.
+
 ## Common answers
 
 | Status | `error_type` | Meaning |

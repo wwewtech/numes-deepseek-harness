@@ -102,7 +102,7 @@ Invoke-RestMethod http://127.0.0.1:8787/ping |
   Select-Object model, ok, status, latencyMs | Format-Table -AutoSize
 ```
 
-Results from Nov 27 2026 against the nine-model catalogue, trimmed to the interesting columns and sorted the way the endpoint returns them:
+Results from Nov 27 2026 against the then nine-model catalogue, trimmed to the interesting columns and sorted the way the endpoint returns them:
 
 | model | ok | status | latencyMs |
 | --- | --- | --- | --- |
@@ -117,6 +117,30 @@ Results from Nov 27 2026 against the nine-model catalogue, trimmed to the intere
 | `dealignai/glm-5.3-uncensored-fp8:free` | no | 0 | 120009 |
 
 **Eight answer, one does not.** The dead one is the third dealign mirror, which produced nothing even when the deadline was raised to 120s — every other model did answer, the slowest after 75s. That gap is why the default deadline is 60s rather than the 20s this route started at: a slow-but-alive model should be reported as slow, not as broken.
+
+### The free catalogue shrank hard (checked again on 5 Dec 2026)
+
+The offer set is not stable, and the probe is how you find out. On 5 December 2026 `GET /models` listed 334 ids and only **two** carried `:free`:
+
+```text
+amazon/ergo-1.0:free
+deepseek/deepseek-v4.1-flash:free
+```
+
+Both answered: 2.2s and 2.2s. The eight November ids that no longer exist as free offers fail in about a second rather than hanging — six with `503 no provider is available`, two with `404 no endpoints found for this model`:
+
+| model | status | what the platform says |
+| --- | --- | --- |
+| `moonshotai/kimi-k3.1-pro:free` | 503 | no provider is available |
+| `z-ai/glm-5.3:free` | 503 | no provider is available |
+| `z-ai/glm-5.3-flash:free` | 503 | no provider is available |
+| `uniboshi/kimi-k3-abliterated-v1:free` | 503 | no provider is available |
+| `dealignai/glm-5.3-flash-uncensored-fp8:free` | 503 | no provider is available |
+| `dealignai/glm-5.3-uncensored-fp8:free` | 503 | no provider is available |
+| `dealignai/deepseek-v4.1-flash-uncensored-fp8:free` | 404 | no endpoints found |
+| `nvidia/nemotron-3-ultra-550b-a55b:free` | 404 | no endpoints found |
+
+Two runs nine hours apart returned the identical verdict, and the same result came back with `?timeout=600000&concurrency=32`, so this was not a deadline problem. Auto-discovery had already dropped these ids from routing; the probe is what tells you *why* — "gone from the catalogue" reads very differently from "still listed, no capacity".
 
 Query parameters:
 
