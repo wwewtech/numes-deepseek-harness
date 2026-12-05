@@ -123,8 +123,8 @@ Query parameters:
 | Parameter | Effect |
 | --- | --- |
 | `?model=id:free` | Probe only this model (repeatable, comma lists accepted). Non-`:free` ids are refused exactly like chats. |
-| `?concurrency=4` | How many models to probe at once |
-| `?timeout=120000` | Per-model deadline in ms |
+| `?concurrency=4` | How many models to probe at once (clamped to 32) |
+| `?timeout=120000` | Per-model deadline in ms (clamped to 10 minutes) |
 | `?discover=0` | Skip the catalogue refresh that precedes a full-catalogue ping |
 
 The response always carries HTTP 200 — the report is the answer, not the status line:
@@ -132,20 +132,28 @@ The response always carries HTTP 200 — the report is the answer, not the statu
 ```json
 {
   "ok": false,
-  "checked": 9,
-  "total": 9,
-  "pinned": false,
-  "responded": ["z-ai/glm-5.3:free", "..."],
+  "checked": 2,
+  "total": 2,
+  "truncated": false,
+  "pinned": true,
+  "concurrency": 4,
+  "timeoutMs": 60000,
+  "responded": ["z-ai/glm-5.3:free"],
   "failed": ["dealignai/glm-5.3-uncensored-fp8:free"],
   "results": [
     { "model": "z-ai/glm-5.3:free", "ok": true, "status": 200, "latencyMs": 2509 },
     { "model": "dealignai/glm-5.3-uncensored-fp8:free", "ok": false, "status": 0,
-      "latencyMs": 120009, "error": "no response within 60000 ms", "fatal": false }
-  ]
+      "latencyMs": 60009, "error": "no response within 60000 ms", "fatal": false,
+      "retryAfterMs": null }
+  ],
+  "suggestedChain": ["z-ai/glm-5.3:free", "dealignai/glm-5.3-uncensored-fp8:free"],
+  "durationMs": 60215,
+  "at": "2026-11-27T12:00:00.000Z",
+  "note": "each probe is one 1-token chat completion: a free model that answers is routed-ready, a failed probe costs nothing"
 }
 ```
 
-`results` is ordered best-first (answering models by latency, then failures), so it doubles as a ranked failover order. Probes go through the same `attempt()` path as chats: the `:free` guard and the zero `max_price` cap apply, so a probe can never be routed to a paid endpoint. Probe counters are tracked separately (`pings`, `pingFailures`) and do not pollute the chat statistics `/status` reports.
+`results` is ordered best-first (answering models by latency, then failures), and `suggestedChain` carries that order as a plain id list. The proxy does **not** silently reorder the live chain from a probe — pin `suggestedChain` into `NUMES_CHAIN` if that is the order you want. Probes go through the same `attempt()` path as chats: the `:free` guard and the zero `max_price` cap apply, so a probe can never be routed to a paid endpoint. Probe counters are tracked separately (`pings`, `pingFailures`) and do not pollute the chat statistics `/status` reports.
 
 This is a health check, not a load test: four probes at a time on a free key is a modest load, and each probe costs nothing because it delivers one token of output.
 

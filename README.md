@@ -136,7 +136,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - **`$0` ≠ unlimited.** Free offers appear and vanish with provider prices; auto-discovery keeps the list current but cannot conjure capacity. If every free offer is gone, rounds keep failing *honestly*.
 - **`$0` ≠ instant.** The free pool measured 50–85s to first token (short pings: ~3–8s). Set a generous `max_tokens` (1500+) — reasoning tokens eat the budget, and `max_tokens: 40` yields an empty answer with `finish_reason: "length"`.
 - **`$0` ≠ private.** Providers declare their own data policies; read them before sending secrets. The proxy itself never logs your key or prompts.
-- **Not every free offer works today.** Probed on 27 Nov 2026, eight of the nine catalogue models answered and one dealign mirror never did; the slowest alive model needed 75s to first output. `GET /ping` tells you which is which, and the failover order is ranked by it.
+- **Not every free offer works today.** Probed on 27 Nov 2026, eight of the nine catalogue models answered and one dealign mirror never did; the slowest alive model needed 75s to first output. `GET /ping` tells you which is which; its `suggestedChain` field is the latency-ranked order to paste into `NUMES_CHAIN` if you want to route that way.
 - **Not a Numes or DeepSeek product.** Independent glue, verified on DSH Desktop 0.2.2-rc.3 with a USD key on 17 Nov 2026. DSH rc.4/rc.5 only change server-side search and bug fixes, not the provider setup this repo documents.
 
 ## 🖼️ Visual tour
@@ -186,7 +186,7 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which ve
 - the source still contains the guard, `max_price`, backoff, `Retry-After`, discovery, and fatal-abort code the README advertises;
 - the **root `package.json`** declares `dsh.bundle.patch`, `.dsh-plugin/manifest.json` references a real `cordis.patch.yml`, and the listed entry file exists;
 - **7 integration tests** (`tests/proxy.test.mjs`) covering the guard, `/health`, `/status`, `/v1/models`, chain override, unknown routes and bad JSON.
-- **5 ping tests** on top of those: `/ping` probes the whole pinned chain, honours `?concurrency` and `?timeout`, refuses non-free ids with the same guard, and never leaks upstream bodies or the key into the log.
+- **6 ping tests** on top of those: `/ping` probes the whole pinned chain, returns a `suggestedChain` order, clamps `?concurrency`/`?timeout` to safe bounds, refuses non-free ids with the same guard, and never leaks upstream bodies or the key into the log.
 
 Run the same checks locally:
 

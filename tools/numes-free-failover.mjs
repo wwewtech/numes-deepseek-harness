@@ -291,8 +291,8 @@ function sendJson(res, status, obj) {
  *
  *   ?model=id[:free][&model=...]  probe exactly these (comma lists and
  *                                 repeated params accepted; all must be :free)
- *   ?concurrency=N                models probed at once (default 4)
- *   ?timeout=ms                   per-model deadline (default 60s)
+ *   ?concurrency=N                models probed at once (default 4, clamped to 32)
+ *   ?timeout=ms                   per-model deadline (default 60s, clamped to 10 min)
  *   ?discover=0                   skip refreshing the catalogue first
  *
  * Without ?model= the whole active catalogue is probed, so "did anything
@@ -317,20 +317,22 @@ async function handlePing(req, res, url, signal) {
       });
     }
   }
-  const concurrency = Math.max(1, Number(url.searchParams.get('concurrency')) || PING_CONCURRENCY);
-  const timeoutMs = Math.max(1, Number(url.searchParams.get('timeout')) || PING_TIMEOUT_MS);
+  const concurrency = Math.min(32, Math.max(1, Math.floor(Number(url.searchParams.get('concurrency'))) || PING_CONCURRENCY));
+  const timeoutMs = Math.min(600_000, Math.max(1, Math.floor(Number(url.searchParams.get('timeout'))) || PING_TIMEOUT_MS));
   const discover = url.searchParams.get('discover') !== '0';
 
   const startedAt = Date.now();
   // No pinned list: first refresh the catalogue (unless told not to), so the
   // result reflects what the key can see right now, not a stale chain.
-  if (!pinned && discover && !autoChain && !pinnedChain) {
-    log('ping: catalogue empty, refreshing before probing');
+  if (!pinned && discover) {
+    log('ping: refreshing catalogue before probing');
     await discoverFreeModels();
   }
   const requested = pinned ? raw : activeChain();
-  const truncated = requested.slice(0, Math.max(1, PING_MAX_MODELS));
-  const models = truncated.filter(id => typeof id === 'string' && id.endsWith(':free'));
+  const total = requested.length;
+  const models = requested
+    .filter(id => typeof id === 'string' && id.endsWith(':free'))
+    .slice(0, Math.max(1, PING_MAX_MODELS));
   if (!models.length) {
     return sendJson(res, 503, {
       ok: false,
@@ -344,11 +346,11 @@ async function handlePing(req, res, url, signal) {
   const clientAbort = new AbortController();
   const onClientGone = () => clientAbort.abort();
   res.on('close', () => { if (!res.writableEnded) onClientGone(); });
-  const started = Date.now();
   const worker = async () => {
-    while (Date.now() - startedAt < timeoutMs * 4) {
+    while (true) {
       const i = next++;
       if (i >= models.length) return;
+      if (clientAbort.signal.aborted) return;
       const model = models[i];
       const before = Date.now();
       const r = await attempt(
@@ -380,18 +382,21 @@ async function handlePing(req, res, url, signal) {
 
   const responded = results.filter(Boolean).filter(r => r.ok).map(r => r.model);
   const failed = results.filter(Boolean).filter(r => !r.ok).map(r => r.model);
+  const ranked = results.filter(Boolean).sort((a, b) => (b.ok - a.ok) || (a.latencyMs - b.latencyMs));
   return sendJson(res, 200, {
     ok: failed.length === 0,
-    checked: results.filter(Boolean).length,
-    total: models.length,
-    truncated: results.filter(Boolean).length < models.length,
+    checked: ranked.length,
+    total,
+    truncated: ranked.length < total,
     pinned,
     concurrency,
     timeoutMs,
     responded,
     failed,
-    // Fastest first: the order worth trying them in.
-    results: results.filter(Boolean).sort((a, b) => (b.ok - a.ok) || (a.latencyMs - b.latencyMs)),
+    // Fastest first: the order worth trying them in.  Not applied to routing
+    // here — paste suggestedChain into NUMES_CHAIN to make it the chain.
+    results: ranked,
+    suggestedChain: ranked.map(r => r.model),
     durationMs: Date.now() - startedAt,
     at: new Date().toISOString(),
     note: 'each probe is one 1-token chat completion: a free model that answers is routed-ready, a failed probe costs nothing',

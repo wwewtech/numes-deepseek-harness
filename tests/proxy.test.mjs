@@ -133,7 +133,19 @@ test('GET /ping reports every free model, ?model= pins the list', async () => {
   assert.equal(json.results.length, 2);
   assert.equal(json.pinned, true);
   assert.ok(json.results.every(r => r.ok === false && r.model.startsWith('test/')));
+  assert.deepEqual([...json.suggestedChain].sort(), ['test/model-a:free', 'test/model-b:free']);
+  assert.equal(json.truncated, false);
   assert.ok(Date.parse(json.at) > 0);
+});
+
+test('GET /ping clamps concurrency and timeout to safe bounds', async () => {
+  const started = Date.now();
+  const res = await fetch(`${BASE}/ping?model=test/model-a:free&concurrency=99&timeout=1500`);
+  const json = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(json.concurrency, 32);
+  assert.equal(json.timeoutMs, 1500);
+  assert.ok(Date.now() - started < 30_000);
 });
 
 test('GET /ping honours ?concurrency and a short ?timeout without hanging', async () => {
