@@ -121,7 +121,7 @@ jobs:
 
       - name: Create issue on failure (only on schedule)
         if: failure() && github.event_name == 'schedule' && steps.cfg.outputs.verify == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const { data: issues } = await github.rest.issues.listForRepo({
