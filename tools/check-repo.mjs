@@ -14,6 +14,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -115,10 +116,11 @@ for (const [label, re] of required) {
 // a `.dsh-plugin/manifest.json`, and a real `cordis.patch.yml` on disk.
 console.log('5. DSH bundle install evidence');
 const pkgPath = path.join(root, 'package.json');
+let pkg = null;
 if (!fs.existsSync(pkgPath)) {
   problems.push('root package.json missing (required for dsh plugin add)');
 } else {
-  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   if (!pkg.dsh?.bundle?.patch) problems.push('package.json missing dsh.bundle.patch');
   else note(`dsh.bundle.patch = ${pkg.dsh.bundle.patch}`);
   if (!pkg.name) problems.push('package.json missing name');
@@ -135,6 +137,9 @@ if (!fs.existsSync(manifestPath)) {
   }
   if (mf.entry && !fs.existsSync(path.join(root, mf.entry))) problems.push(`.dsh-plugin/manifest.json entry missing: ${mf.entry}`);
   if (mf.patch && !fs.existsSync(path.join(root, mf.patch))) problems.push(`.dsh-plugin/manifest.json patch missing: ${mf.patch}`);
+  if (pkg?.version && mf.version && pkg.version !== mf.version) {
+    problems.push(`version mismatch: package.json=${pkg.version} vs manifest=${mf.version}`);
+  }
   note(`manifest ${mf.name}@${mf.version} ok`);
 }
 const rootPatch = path.join(root, 'cordis.patch.yml');
@@ -165,6 +170,30 @@ const ignoreText = fs.existsSync(ignorePath) ? fs.readFileSync(ignorePath, 'utf8
 if (!/^\.announcements\.md$/m.test(ignoreText)) {
   problems.push('.gitignore must keep personal .announcements.md drafts out of the repo');
 } else note('.announcements.md drafts are git-ignored');
+
+// 7. Syntax check all .mjs files & README parity -------------------------
+console.log('7. Script syntax & doc parity');
+const mjsFiles = files.filter(f => f.endsWith('.mjs'));
+for (const file of mjsFiles) {
+  try {
+    execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
+  } catch (err) {
+    problems.push(`syntax error in ${rel(file)}: ${err.stderr?.toString().trim() || err.message}`);
+  }
+}
+note(`${mjsFiles.length} .mjs files parsed cleanly`);
+for (const [readme, peer] of [
+  ['README.md', 'README.ru.md'],
+  ['README.md', 'README.zh.md'],
+  ['README.ru.md', 'README.md'],
+  ['README.ru.md', 'README.zh.md'],
+  ['README.zh.md', 'README.md'],
+  ['README.zh.md', 'README.ru.md'],
+]) {
+  const txt = fs.readFileSync(path.join(root, readme), 'utf8');
+  if (!txt.includes(peer)) problems.push(`${readme} is missing cross-link to ${peer}`);
+}
+note('EN/RU/ZH README cross-links present');
 
 // Report -------------------------------------------------------------------
 console.log('');

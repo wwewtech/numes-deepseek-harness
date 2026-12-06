@@ -54,6 +54,22 @@ if ($response.Headers['X-Numes-Free-Model']) {
     Write-Host "round     : $($response.Headers['X-Numes-Free-Round'])"
 }
 
-$json = $response.Content | ConvertFrom-Json
-Write-Host "answer    : $($json.choices[0].message.content.Trim())"
-Write-Host "cost      : $($json.usage.cost)"
+if ($Stream) {
+    $text = ''
+    foreach ($line in ($response.Content -split "`r?`n")) {
+        if (-not $line.StartsWith('data: ')) { continue }
+        $payload = $line.Substring(6).Trim()
+        if ($payload -eq '[DONE]') { break }
+        try {
+            $chunk = $payload | ConvertFrom-Json
+            $delta = $chunk.choices[0].delta.content
+            if ($delta) { $text += $delta }
+        } catch { }
+    }
+    Write-Host "answer    : $text"
+}
+else {
+    $json = $response.Content | ConvertFrom-Json
+    Write-Host "answer    : $($json.choices[0].message.content.Trim())"
+    Write-Host "cost      : $($json.usage.cost)"
+}

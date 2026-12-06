@@ -1,11 +1,12 @@
-"""Numes free models via Node.js fetch. Zero dependencies, Node 18+.
-
-  NUMES_API_KEY=sk-... node examples/node.mjs           # direct
-  node examples/node.mjs --proxy                        # via local proxy
-
-The proxy route needs the proxy running:
-  node tools/numes-free-failover.mjs
-"""
+/**
+ * Numes free models via Node.js fetch. Zero dependencies, Node 18+.
+ *
+ *   NUMES_API_KEY=sk-... node examples/node.mjs           # direct
+ *   node examples/node.mjs --proxy                        # via local proxy
+ *
+ * The proxy route needs the proxy running:
+ *   node tools/numes-free-failover.mjs
+ */
 
 const DIRECT_BASE = 'https://api.numes.ai/api/v1';
 const PROXY_BASE  = 'http://127.0.0.1:8787/v1';
@@ -27,7 +28,7 @@ const t0 = Date.now();
 const res = await fetch(`${base}/chat/completions`, {
   method: 'POST',
   headers,
-  // FreeTwTFT can be ~60-100s on harder prompts.
+  // Free TTFT can be ~60-100s on harder prompts.
   signal: AbortSignal.timeout(630_000),
   body: JSON.stringify({
     model,

@@ -40,7 +40,7 @@ dsh --profile <你的-profile> --patch numes-merge.yml web
 
 该 overlay 落在 user patch layer（位于 bundle 之上），后续 bundle 更新不会覆盖你的自定义 provider。工具通过 `dsh --dump-config` 读取当前组合视图，并重新输出追加 `numes-free` 后的完整 `providers`。
 
-本指南验证过：2026 年 11 月 17 日于 DSH Desktop 0.2.2-rc.3、Windows、Numes 美金密钥。2026 年 11 月 18 日再次复查：DSH rc.4/rc.5 仅调整服务端搜索与错误修复，本文档所述模型配置流程及密钥处理方式未变化。本指南为配置说明，**不是 DSH 插件**，也不会对你的 profile 运行安装器。本项目独立于两项服务。
+本指南验证过：2026 年 11 月 17 日于 DSH Desktop 0.2.2-rc.3、Windows、Numes 美金密钥。2026 年 11 月 18 日再次复查：DSH rc.4/rc.5 仅调整服务端搜索与错误修复，本文档所述模型配置流程及密钥处理方式未变化。下方说明手动 GUI 配置路径（不会自行改动你的 profile）；本仓库也支持一键作为 DSH bundle 安装（`dsh plugin add ...`）。本项目独立于两项服务。
 
 > 已有 DSH 与密钥？直接跳到[步骤 3](#3-创建-inference-密钥)。
 > 已配置但仍报 `QUOTA` / `402`？跳到[步骤 5：选 `:free`](#5-选择免费模型)。

@@ -8,6 +8,8 @@ Thumbs.db
 .tmp-*
 tmp/
 tmp-test/
+__pycache__/
+*.pyc
 .env
 .env.*
 

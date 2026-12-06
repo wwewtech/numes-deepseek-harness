@@ -25,7 +25,7 @@
 > [Numes](https://numes.ai) is an OpenAI-compatible model marketplace where some offers are **`$0`** — routed via `author/model:free`, they *cannot* fall back to a paid endpoint.
 > [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) is a plugin-based coding agent.
 >
-> This repo glues them together: **no DSH plugin needed**, one `Custom model API` form, one local proxy that never gives up and never spends a cent.
+> This repo glues them together: installable as a **DSH bundle** or with **zero plugin setup** via one `Custom model API` form and a local proxy that never gives up and never spends a cent.
 
 ---
 
@@ -73,7 +73,7 @@ catalogue discovery: every 300s from GET /models
 **4.** Pick `Numes free (auto-failover)` in the model picker. Done.
 
 > [!TIP]
-> No proxy wanted? Skip steps 2–3 and point DSH straight at `https://api.numes.ai/api/v1`, selecting the **`:free`** models yourself — see [docs/SETUP.ru.md](docs/SETUP.ru.md). The proxy only adds failover, retries, and discovery.
+> No proxy wanted? Skip steps 2–3 and point DSH straight at `https://api.numes.ai/api/v1`, selecting the **`:free`** models yourself — see [docs/SETUP.md](docs/SETUP.md). The proxy only adds failover, retries, and discovery.
 
 ## 🏗️ How it works
 
@@ -193,7 +193,7 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which ve
 - each config lists only `:free` Numes ids;
 - the source still contains the guard, `max_price`, backoff, `Retry-After`, discovery, and fatal-abort code the README advertises;
 - the **root `package.json`** declares `dsh.bundle.patch`, `.dsh-plugin/manifest.json` references a real `cordis.patch.yml`, and the listed entry file exists;
-- **13 integration tests** (`tests/proxy.test.mjs`) covering the guard, `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, and the whole `/ping` surface — including `suggestedChain` ordering, `?concurrency`/`?timeout` clamping, and proof that neither the key nor an upstream body reaches the log.
+- **21 integration tests** (`tests/proxy.test.mjs`) covering the guard, `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), plus mock-upstream end-to-end checks for SSE streaming (`stream: true`), failover + `lastGood` stickiness, `Retry-After` rounds, `401` fatal abort, `413` body limits, and `MAX_WAIT_MS`.
 
 Run the same checks locally:
 

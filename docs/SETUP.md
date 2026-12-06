@@ -26,6 +26,7 @@ Expected output (Loader-merged view — the same provider you would get editing 
         api: openai-completions
         baseURL: http://127.0.0.1:8787/v1
         apiKeyEnv: NUMES_PROXY_PLACEHOLDER
+        models:
           - id: numes-free-auto
             name: Numes free (auto-failover)
             contextWindow: 1048576

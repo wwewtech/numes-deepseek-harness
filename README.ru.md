@@ -1,7 +1,7 @@
 # Numes → DeepSeek Harness
 
 **Начните установку здесь: [полный пошаговый гайд](docs/SETUP.ru.md).**
-[English](README.md) · [中文](README.zh.md) · [Full guide (EN)](docs/SETUP.md) · [完整设置指南 (中文)](docs/SETUP.zh.md)
+[English](README.md) · [中文](README.zh.md) · [Full guide (EN)](docs/SETUP.md) · [完整设置指南 (中文)](docs/SETUP.zh.md) · [Changelog](CHANGELOG.md)
 
 Два способа: настроить Numes в уже существующем DSH через `Settings → Models` с маршрутом `llm-pi-ai` — или поставить репозиторий как DSH bundle одной командой. Локальный прокси ниже нужен только для автоматического перебора бесплатных моделей.
 

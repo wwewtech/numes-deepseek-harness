@@ -7,7 +7,7 @@
 ## How it was verified
 
 - [ ] `node tools/check-repo.mjs` passes
-- [ ] `npm test` passes (13 tests)
+- [ ] `npm test` passes
 - [ ] If the proxy changed: `node --check tools/numes-free-failover.mjs` passes
 - [ ] If docs changed: dated observations are actually from a real run, and EN/RU/zh stay in sync
 - [ ] If the free guard changed: explain why no path can reach a paid endpoint

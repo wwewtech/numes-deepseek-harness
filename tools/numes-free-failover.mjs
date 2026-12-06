@@ -53,23 +53,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-const PORT = Number(process.env.NUMES_PROXY_PORT || 8787);
+function numEnv(name, fallback, min = 0) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= min ? n : fallback;
+}
+
+const PORT = numEnv('NUMES_PROXY_PORT', 8787, 1);
 const HOST = '127.0.0.1';
 const UPSTREAM = process.env.NUMES_UPSTREAM || 'https://api.numes.ai/api/v1';
-const HEADER_TIMEOUT_MS = Number(process.env.NUMES_PROXY_HEADER_TIMEOUT_MS || 180000);
-const BODY_TIMEOUT_MS = Number(process.env.NUMES_PROXY_BODY_TIMEOUT_MS || 300000);
-const IDLE_TIMEOUT_MS = Number(process.env.NUMES_PROXY_IDLE_TIMEOUT_MS || 120000);
+const HEADER_TIMEOUT_MS = numEnv('NUMES_PROXY_HEADER_TIMEOUT_MS', 180000, 1);
+const BODY_TIMEOUT_MS = numEnv('NUMES_PROXY_BODY_TIMEOUT_MS', 300000, 1);
+const IDLE_TIMEOUT_MS = numEnv('NUMES_PROXY_IDLE_TIMEOUT_MS', 120000, 1);
 
 const DEFAULT_BACKOFF_MS = [5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 const BACKOFF_MS = (process.env.NUMES_PROXY_BACKOFF_MS || DEFAULT_BACKOFF_MS.join(','))
-  .split(',').map(s => Number(s.trim())).filter(n => n >= 0);
-const MAX_ROUNDS = Number(process.env.NUMES_PROXY_MAX_ROUNDS || 0);
-const DISCOVERY_MS = Number(process.env.NUMES_PROXY_DISCOVERY_MS || 300_000);
-const MIN_BACKOFF_MS = Number(process.env.NUMES_PROXY_MIN_BACKOFF_MS || 1_000);
+  .split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n >= 0);
+const MAX_ROUNDS = numEnv('NUMES_PROXY_MAX_ROUNDS', 0, 0);
+const DISCOVERY_MS = numEnv('NUMES_PROXY_DISCOVERY_MS', 300_000, 0);
+const MIN_BACKOFF_MS = numEnv('NUMES_PROXY_MIN_BACKOFF_MS', 1_000, 0);
 // Never keep a request hanging past this, whatever the backoff table or
 // Retry-After hints say: a caller (DSH) with its own idle timeout otherwise
 // drops the connection while the proxy is still "about to retry".
-const MAX_WAIT_MS = Number(process.env.NUMES_PROXY_MAX_WAIT_MS || 900_000);
+const MAX_WAIT_MS = numEnv('NUMES_PROXY_MAX_WAIT_MS', 900_000, 0);
 
 const DEFAULT_CHAIN = [
   'moonshotai/kimi-k3.1-pro:free',
@@ -109,8 +116,8 @@ function resolveKey() {
   if (process.env.NUMES_API_KEY) return process.env.NUMES_API_KEY;
   try {
     const file = path.join(os.homedir(), '.dsh', '.credentials.yaml');
-    const m = fs.readFileSync(file, 'utf8').match(/^\s*NUMES_API_KEY:\s*(\S+)\s*$/m);
-    if (m) return m[1];
+    const m = fs.readFileSync(file, 'utf8').match(/^\s*NUMES_API_KEY:\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s#\r\n]+))/m);
+    if (m) return m[1] || m[2] || m[3];
   } catch { /* fall through */ }
   return null;
 }
@@ -155,14 +162,16 @@ async function discoverFreeModels() {
     const free = (list.data || [])
       .map(m => m.id)
       .filter(id => typeof id === 'string' && id.endsWith(':free'));
+    stats.discovered = { free: free.length, at: new Date().toISOString() };
     if (free.length) {
       const before = autoChain ? autoChain.join(',') : '(none)';
       autoChain = free;
-      stats.discovered = { free: free.length, at: new Date().toISOString() };
       if (before !== free.join(',')) {
         log(`discovery: ${free.length} free models in catalogue${pinnedChain ? ' (NUMES_CHAIN pinned, not applied)' : ''}`);
         if (!pinnedChain) log(`discovery: chain now ${free.join(', ')}`);
       }
+    } else {
+      log('discovery: 0 free models in catalogue (keeping current chain)');
     }
     lastDiscovery = new Date().toISOString();
   } catch (err) {
@@ -170,14 +179,14 @@ async function discoverFreeModels() {
   }
 }
 
-const MAX_BODY_BYTES = Number(process.env.NUMES_PROXY_MAX_BODY_BYTES || 32 * 1024 * 1024);
+const MAX_BODY_BYTES = numEnv('NUMES_PROXY_MAX_BODY_BYTES', 32 * 1024 * 1024, 1);
 // GET /ping: how long one probe may take, how many run at once, and how many
 // models a single call may probe. Probes are the cheapest real request the
 // upstream has (1 token of output), so the defaults stay gentle on a free
 // key while still answering "is anything alive?" in seconds.
-const PING_TIMEOUT_MS = Number(process.env.NUMES_PROXY_PING_TIMEOUT_MS || 60_000);
-const PING_CONCURRENCY = Number(process.env.NUMES_PROXY_PING_CONCURRENCY || 4);
-const PING_MAX_MODELS = Number(process.env.NUMES_PROXY_PING_MAX_MODELS || 40);
+const PING_TIMEOUT_MS = numEnv('NUMES_PROXY_PING_TIMEOUT_MS', 60_000, 1);
+const PING_CONCURRENCY = numEnv('NUMES_PROXY_PING_CONCURRENCY', 4, 1);
+const PING_MAX_MODELS = numEnv('NUMES_PROXY_PING_MAX_MODELS', 40, 1);
 
 /**
  * Read a request body with a size cap and a read deadline, so one oversized
@@ -185,18 +194,33 @@ const PING_MAX_MODELS = Number(process.env.NUMES_PROXY_PING_MAX_MODELS || 40);
  */
 function readBody(req) {
   return new Promise((resolve, reject) => {
+    const cl = Number(req.headers['content-length']);
+    if (Number.isFinite(cl) && cl > MAX_BODY_BYTES) {
+      req.pause();
+      reject(new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`));
+      return;
+    }
     const chunks = [];
     let size = 0;
+    let settled = false;
     const timer = setTimeout(() => {
-      req.destroy();
+      if (settled) return;
+      settled = true;
+      req.pause();
       reject(new Error('request body timeout'));
     }, BODY_TIMEOUT_MS);
-    const done = (fn, arg) => { clearTimeout(timer); fn(arg); };
+    const done = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(arg);
+    };
     req.on('data', (c) => {
+      if (settled) return;
       size += c.length;
       if (size > MAX_BODY_BYTES) {
+        req.pause();
         done(reject, new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`));
-        req.destroy();
         return;
       }
       chunks.push(c);
@@ -233,6 +257,7 @@ async function attempt(model, parsedBody, clientSignal, stream, deadlineMs) {
   const deadline = deadlineMs || (stream ? HEADER_TIMEOUT_MS : BODY_TIMEOUT_MS);
   const timer = setTimeout(() => controller.abort(new Error(`no response within ${deadline} ms`)), deadline);
   const started = Date.now();
+  let streamingSuccess = false;
   try {
     const res = await fetch(`${UPSTREAM}/chat/completions`, {
       method: 'POST',
@@ -263,21 +288,40 @@ async function attempt(model, parsedBody, clientSignal, stream, deadlineMs) {
       const retryAfter = parseRetryAfter(res.headers.get('retry-after'));
       return { ok: false, status: res.status, body: text.slice(0, 400), fatal, retryAfter };
     }
+    if (stream) {
+      if (!res.body) {
+        return { ok: false, status: 502, body: 'upstream returned empty stream body' };
+      }
+      streamingSuccess = true;
+      return {
+        ok: true,
+        res,
+        text: null,
+        cleanup: () => {
+          controller.abort();
+          clientSignal.removeEventListener('abort', onClientAbort);
+        },
+        ms: Date.now() - started,
+      };
+    }
     // Read the body under the same deadline: otherwise the timer is cleared
     // as soon as the headers arrive and a stalled body hangs forever.
-    const text = stream ? null : await res.text();
-    return { ok: true, text, ms: Date.now() - started };
+    const text = await res.text();
+    return { ok: true, res: null, text, ms: Date.now() - started };
   } catch (err) {
     return { ok: false, status: 0, body: String(err?.cause?.message || err?.message || err) };
   } finally {
     clearTimeout(timer);
-    clientSignal.removeEventListener('abort', onClientAbort);
+    if (!streamingSuccess) clientSignal.removeEventListener('abort', onClientAbort);
   }
 }
 
 function sendJson(res, status, obj) {
   if (res.writableEnded) return;
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+  if (res.headersSent) { res.end(); return; }
+  const headers = { 'Content-Type': 'application/json' };
+  if (status === 413) headers.Connection = 'close';
+  res.writeHead(status, headers);
   res.end(JSON.stringify(obj));
 }
 
@@ -417,10 +461,12 @@ const server = http.createServer(async (req, res) => {
   });
 
   try {
-    if (req.method === 'GET' && (req.url === '/health' || req.url === '/v1/health')) {
+    const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`);
+    const routePath = url.pathname;
+    if (req.method === 'GET' && (routePath === '/health' || routePath === '/v1/health')) {
       return sendJson(res, 200, { ok: true, lastGood, chain: activeChain(), backoff: BACKOFF_MS, stats });
     }
-    if (req.method === 'GET' && (req.url === '/status' || req.url === '/v1/status')) {
+    if (req.method === 'GET' && (routePath === '/status' || routePath === '/v1/status')) {
       // Human-friendly one-glance status: what we route to, what we avoid,
       // and how the retry engine has been doing since start.
       return sendJson(res, 200, {
@@ -430,7 +476,7 @@ const server = http.createServer(async (req, res) => {
           pinnedChain,
           models: activeChain(),
           discoveredAt: stats.discovered?.at || null,
-          discoveredCount: stats.discovered?.free || null,
+          discoveredCount: stats.discovered?.free ?? null,
           lastGood,
           guard: ':free suffix + provider.max_price {prompt:0, completion:0} on every request',
         },
@@ -444,19 +490,18 @@ const server = http.createServer(async (req, res) => {
         stats,
       });
     }
-    if (req.method === 'GET' && (req.url === '/v1/models' || req.url === '/models')) {
+    if (req.method === 'GET' && (routePath === '/v1/models' || routePath === '/models')) {
       return sendJson(res, 200, {
         object: 'list',
         data: activeChain().map(id => ({ id, object: 'model', owned_by: 'numes-free-failover' })),
       });
     }
-    if (req.method === 'GET' && (req.url === '/ping' || req.url === '/v1/ping' || req.url.startsWith('/ping?') || req.url.startsWith('/v1/ping?'))) {
-      const url = new URL(req.url, `http://${req.headers.host || `127.0.0.1:${PORT}`}`);
+    if (req.method === 'GET' && (routePath === '/ping' || routePath === '/v1/ping')) {
       return void handlePing(req, res, url, clientAbort.signal)
         .catch(err => sendJson(res, 500, { ok: false, error: String(err?.message || err) }));
     }
     const isChat = req.method === 'POST' &&
-      (req.url === '/v1/chat/completions' || req.url === '/chat/completions');
+      (routePath === '/v1/chat/completions' || routePath === '/chat/completions');
     if (!isChat) return sendJson(res, 404, { error: { message: `no route ${req.method} ${req.url}` } });
 
     let raw;
@@ -484,7 +529,7 @@ const server = http.createServer(async (req, res) => {
       : (lastGood && route.includes(lastGood)
         ? [lastGood, ...route.filter(m => m !== lastGood)]
         : route);
-    if (force) chain = [String(force)];
+    if (force) chain = [String(force).trim()];
     try { chain.forEach(assertFree); }
     catch (e) { return sendJson(res, 400, { error: { message: e.message, code: 400 } }); }
     // An empty override (`X-Numes-Chain: ,`) would otherwise spin rounds with
@@ -536,13 +581,19 @@ const server = http.createServer(async (req, res) => {
           const armIdle = () => new Promise((_, rej) => {
             idle = setTimeout(() => rej(new Error('idle timeout')), IDLE_TIMEOUT_MS);
           });
+          const onAbort = () => { try { reader.cancel(); } catch { /* already closed */ } };
+          clientAbort.signal.addEventListener('abort', onAbort, { once: true });
           try {
-            while (true) {
+            while (!clientGone) {
               const chunk = await Promise.race([reader.read(), armIdle()]);
               clearTimeout(idle);
               if (chunk.done) break;
-              if (!res.write(Buffer.from(chunk.value))) {
-                await new Promise(resolve => res.once('drain', resolve));
+              if (!res.write(Buffer.from(chunk.value)) && !clientGone) {
+                await new Promise((resolve) => {
+                  const finish = () => { res.off('close', finish); resolve(); };
+                  res.once('drain', finish);
+                  res.once('close', finish);
+                });
               }
             }
           } catch (err) {
@@ -550,6 +601,8 @@ const server = http.createServer(async (req, res) => {
             try { reader.cancel(); } catch { /* already closed */ }
           } finally {
             if (idle) clearTimeout(idle);
+            clientAbort.signal.removeEventListener('abort', onAbort);
+            r.cleanup?.();
             if (!res.writableEnded) res.end();
           }
           return;

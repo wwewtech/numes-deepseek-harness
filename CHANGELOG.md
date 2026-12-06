@@ -2,6 +2,21 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [1.4.1] — 2026-12-06
+
+### Fixed
+
+- **Streaming (`stream: true`) pass-through** — `attempt()` previously returned without `res` on streaming requests, causing `r.res.body.getReader()` to throw after HTTP 200 headers were already sent. Now returns the response stream, keeps client-abort cancellation wired for the full stream lifetime, guards `drain` against closed sockets, and avoids `ERR_HTTP_HEADERS_SENT` in `sendJson()`.
+- **Oversize-body `413` delivery** — `readBody()` previously called `req.destroy()` before `sendJson()` wrote the `413` reply, resetting the shared socket mid-flight; it now pauses the request stream, rejects early on oversized `Content-Length`, and sends `413` with `Connection: close`.
+- **Example scripts** — fixed a Python docstring syntax error (`"""`) in `examples/node.mjs` and added SSE parsing for `-Stream` in `examples/powershell.ps1`.
+- **Proxy robustness** — `resolveKey()` strips optional YAML quotes in `~/.dsh/.credentials.yaml`, route matching uses `url.pathname` (so query strings don't 404), `X-Numes-Force-Model` trims whitespace, `discoverFreeModels()` records `0`-model snapshots in `/status`, and numeric env vars safely handle invalid values.
+- **Docs & templates** — updated `README.zh.md` (bundle warning, all 15 env vars, real DSH screenshot, CI test list), fixed the English `docs/SETUP.md` link in `README.md`, fixed the missing `models:` key in `docs/SETUP.md` snippet, aligned `docs/SETUP.zh.md`, merged duplicate `Retry-After` text in `tools/README.md`, and un-hardcoded the test count in `.github/pull_request_template.md`.
+
+### Added
+
+- **Mock-upstream end-to-end tests (`tests/proxy.test.mjs`)** — expanded from 13 to 21 offline tests covering auto-discovery filtering, failover + `provider.max_price` merge + `lastGood` stickiness, SSE streaming (`stream: true`), `429 Retry-After` recovery rounds, `401` fatal abort, `413` body-size rejection, `NUMES_PROXY_MAX_WAIT_MS` lifetime cap, and `GET /ping` truncation & `suggestedChain` sorting.
+- **Repository check hardening (`tools/check-repo.mjs`)** — checks JS syntax (`node --check`) on every `.mjs` file, enforces version parity between `package.json` and `.dsh-plugin/manifest.json`, and checks EN/RU/ZH README cross-links.
+
 ## [1.4.0] — 2026-12-06
 
 ### Added

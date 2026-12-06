@@ -7,9 +7,10 @@
  * Covers: /health, /status, /v1/models, the paid-model guard, and unknown
  * routes. Uses a dummy key and a random port; no network calls are made.
  */
-import { test, before, after } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -186,4 +187,250 @@ test('GET /ping does not leak upstream bodies or the key into the log', async ()
   assert.ok(String(r.error || '').length < 200);
   const log = proxyLog;
   assert.ok(!/sk-test-dummy-not-a-real-key/.test(log), 'key must never be logged');
+});
+
+describe('mock upstream end-to-end proxy behaviour', () => {
+  const MOCK_PROXY_PORT = 18793;
+  const MOCK_PROXY_BASE = `http://${HOST}:${MOCK_PROXY_PORT}`;
+  let upstreamServer;
+  let mockProxy;
+  let upstreamBehavior;
+  let capturedBodies = [];
+  let capturedModels = [];
+
+  before(async () => {
+    upstreamBehavior = { mode: 'ok' };
+    upstreamServer = http.createServer(async (req, res) => {
+      if (req.method === 'GET' && req.url === '/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { id: 'paid/model-not-free' },
+            { id: 'mock/fast:free' },
+            { id: 'mock/slow:free' },
+          ],
+        }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/chat/completions') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        capturedBodies.push(body);
+        capturedModels.push(body.model);
+
+        if (upstreamBehavior.mode === 'failover-then-ok') {
+          if (body.model === 'mock/fast:free') {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'overloaded' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            id: 'gen-1',
+            model: body.model,
+            choices: [{ message: { role: 'assistant', content: 'PONG' } }],
+            echoedProvider: body.provider,
+          }));
+          return;
+        }
+        if (upstreamBehavior.mode === 'stream-ok') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write('data: {"choices":[{"delta":{"content":"PO"}}]}\n\n');
+          await new Promise(r => setTimeout(r, 20));
+          res.write('data: {"choices":[{"delta":{"content":"NG"}}]}\n\n');
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        if (upstreamBehavior.mode === 'retry-round') {
+          if (capturedModels.length <= 2) {
+            res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '0.1' });
+            res.end(JSON.stringify({ error: { message: 'rate limited' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ model: body.model, choices: [{ message: { content: 'ROUND2' } }] }));
+          return;
+        }
+        if (upstreamBehavior.mode === 'fatal-401') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'invalid credentials' } }));
+          return;
+        }
+        if (upstreamBehavior.mode === 'always-503') {
+          res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '5' });
+          res.end(JSON.stringify({ error: { message: 'no provider' } }));
+          return;
+        }
+        if (upstreamBehavior.mode === 'ping-latency') {
+          const delay = body.model === 'mock/slow:free' ? 20 : 120;
+          await new Promise(r => setTimeout(r, delay));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ model: body.model, choices: [{ message: { content: 'OK' } }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise(resolve => upstreamServer.listen(0, HOST, resolve));
+    const mockPort = upstreamServer.address().port;
+
+    mockProxy = spawn(process.execPath, [proxyPath], {
+      env: {
+        ...process.env,
+        NUMES_API_KEY: 'sk-test-mock-upstream',
+        NUMES_PROXY_PORT: String(MOCK_PROXY_PORT),
+        NUMES_UPSTREAM: `http://${HOST}:${mockPort}`,
+        NUMES_PROXY_BACKOFF_MS: '50,50',
+        NUMES_PROXY_MIN_BACKOFF_MS: '20',
+        NUMES_PROXY_MAX_WAIT_MS: '450',
+        NUMES_PROXY_MAX_BODY_BYTES: '1024',
+        NUMES_PROXY_PING_MAX_MODELS: '2',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const start = Date.now();
+    let ready = false;
+    while (Date.now() - start < 6000) {
+      try {
+        const s = await fetch(`${MOCK_PROXY_BASE}/status`);
+        if (s.ok) {
+          const j = await s.json();
+          if (j.free.discoveredCount === 2) { ready = true; break; }
+        }
+      } catch {}
+      await new Promise(r => setTimeout(r, 100));
+    }
+    assert.ok(ready, 'mock proxy did not finish initial discovery in time');
+  });
+
+  after(() => {
+    try { mockProxy?.kill('SIGTERM'); } catch {}
+    try { upstreamServer?.close(); } catch {}
+  });
+
+  test('auto-discovery filters out paid ids and updates active chain', async () => {
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/models`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.deepEqual(json.data.map(m => m.id), ['mock/fast:free', 'mock/slow:free']);
+  });
+
+  test('failover tries next :free model, merges provider.max_price, and sticks to lastGood', async () => {
+    capturedBodies = [];
+    capturedModels = [];
+    upstreamBehavior = { mode: 'failover-then-ok' };
+
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'numes-free-auto',
+        provider: { only: ['preferred-provider'], max_price: { prompt: 99, completion: 99 } },
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-numes-free-model'), 'mock/slow:free');
+    assert.equal(res.headers.get('x-numes-free-attempts'), '2');
+    assert.equal(res.headers.get('x-numes-free-round'), '1');
+    const json = await res.json();
+    assert.deepEqual(json.echoedProvider, {
+      only: ['preferred-provider'],
+      max_price: { prompt: 0, completion: 0 },
+    });
+
+    // Next request must start with sticky lastGood (`mock/slow:free`)
+    capturedModels = [];
+    const res2 = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(res2.status, 200);
+    assert.deepEqual(capturedModels, ['mock/slow:free']);
+  });
+
+  test('streaming (stream: true) pipes SSE chunks cleanly', async () => {
+    upstreamBehavior = { mode: 'stream-ok' };
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'numes-free-auto',
+        stream: true,
+        messages: [{ role: 'user', content: 'stream' }],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /text\/event-stream/);
+    assert.equal(res.headers.get('x-numes-free-model'), 'mock/slow:free');
+    const sse = await res.text();
+    assert.ok(sse.includes('"content":"PO"'));
+    assert.ok(sse.includes('"content":"NG"'));
+    assert.ok(sse.includes('data: [DONE]'));
+  });
+
+  test('retry rounds recover on round 2 after 429 Retry-After', async () => {
+    capturedModels = [];
+    upstreamBehavior = { mode: 'retry-round' };
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: 'retry' }] }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-numes-free-round'), '2');
+    assert.equal(res.headers.get('x-numes-free-attempts'), '3');
+  });
+
+  test('401 fatal upstream error stops immediately without failover or retry', async () => {
+    capturedModels = [];
+    upstreamBehavior = { mode: 'fatal-401' };
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: 'auth' }] }),
+    });
+    assert.equal(res.status, 401);
+    assert.equal(capturedModels.length, 1);
+  });
+
+  test('request body larger than NUMES_PROXY_MAX_BODY_BYTES is rejected with 413', async () => {
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'numes-free-auto', pad: 'x'.repeat(2048) }),
+    });
+    assert.equal(res.status, 413);
+  });
+
+  test('MAX_WAIT_MS caps lifetime across retry rounds instead of waiting Retry-After forever', async () => {
+    upstreamBehavior = { mode: 'always-503' };
+    const started = Date.now();
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: 'cap' }] }),
+    });
+    assert.equal(res.status, 503);
+    assert.ok(Date.now() - started < 2000, 'MAX_WAIT_MS cap should end request well before Retry-After=5s');
+  });
+
+  test('GET /ping sets truncated when capped and ranks suggestedChain fastest-first', async () => {
+    upstreamBehavior = { mode: 'ping-latency' };
+    const res = await fetch(`${MOCK_PROXY_BASE}/ping?model=mock/fast:free,mock/slow:free,mock/third:free`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.total, 3);
+    assert.equal(json.checked, 2);
+    assert.equal(json.truncated, true);
+    assert.deepEqual(json.suggestedChain, ['mock/slow:free', 'mock/fast:free']);
+  });
 });

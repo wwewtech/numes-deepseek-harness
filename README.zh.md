@@ -25,7 +25,7 @@
 > [Numes](https://numes.ai) 是一个兼容 OpenAI 的模型市场，部分报价为 **`$0`** — 通过 `author/model:free` 路由，**绝不会** 回退到付费端点。
 > [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) 是一个基于插件的编码代理框架。
 >
-> 本仓库将它们连接在一起：**无需 DSH 插件**，只需一个 `Custom model API` 表单，一个永不放弃且零成本的本地代理。
+> 本仓库将它们连接在一起：既支持一键安装为 **DSH bundle**，也可以**无需插件**仅填一次 `Custom model API` 表单，搭配一个永不放弃且零成本的本地代理。
 
 ---
 
@@ -45,7 +45,7 @@
 
 ## 🚀 快速开始 (2 分钟)
 
-> 想用 DSH bundle 安装？执行：`dsh plugin --profile <profile> add github:wwewtech/numes-deepseek-harness`。捆绑会把 `cordis.patch.yml` 合并到目标 profile，并为你注册 `numes-free` 提供方。下面的代理仍需运行。
+> 想用 DSH bundle 安装？执行：`dsh plugin --profile <profile> add github:wwewtech/numes-deepseek-harness` — 捆绑会把 `cordis.patch.yml` 应用到目标 profile 并注册 `numes-free` 提供方。下面的代理仍需运行。**注意**：DSH 加载器会整段替换匹配的 `llm-pi-ai` 行 `config`，已有自定义 provider 会被覆盖；可用 `node tools/merge-providers.mjs --profile <name> > numes-merge.yml` + `dsh --patch numes-merge.yml` 保留它们。验证：`dsh --profile <profile> --dump-config | grep -A 4 numes-free`。
 
 **1.** 在 [numes.ai/dashboard/keys](https://numes.ai/dashboard/keys) 创建 Numes **推理密钥**（货币永久；免费请求需要验证邮箱）。
 
@@ -112,6 +112,14 @@ catalogue discovery: every 300s from GET /models
 | `NUMES_PROXY_DISCOVERY_MS` | `300000` | 目录刷新间隔 (`0` = 关闭) |
 | `NUMES_PROXY_MAX_WAIT_MS` | `900000` | 请求总时长上限 (`0` = 关闭) |
 | `NUMES_PROXY_MAX_BODY_BYTES` | `33554432` | 请求体大小上限 (32 MiB) |
+| `NUMES_PROXY_HEADER_TIMEOUT_MS` | `180000` | 单次尝试等待响应头超时 |
+| `NUMES_PROXY_BODY_TIMEOUT_MS` | `300000` | 单次尝试非流式响应体超时 |
+| `NUMES_PROXY_IDLE_TIMEOUT_MS` | `120000` | 流式传输空闲超时阈值 |
+| `NUMES_PROXY_MIN_BACKOFF_MS` | `1000` | `Retry-After` 等待下限 |
+| `NUMES_PROXY_PING_TIMEOUT_MS` | `60000` | `GET /ping` 单模型超时 |
+| `NUMES_PROXY_PING_CONCURRENCY` | `4` | `GET /ping` 并发探测数（上限 32） |
+| `NUMES_PROXY_PING_MAX_MODELS` | `40` | 单次 `/ping` 最多探测模型数 |
+| `NUMES_UPSTREAM` | `https://api.numes.ai/api/v1` | 上游 API 基地址 |
 
 ## 🎯 试用
 
@@ -144,17 +152,17 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 <table>
   <tr>
     <td align="center"><strong>终端</strong></td>
-    <td align="center"><strong>DSH Models 页面</strong></td>
+    <td align="center"><strong>DSH 模型选择器（真实截图）</strong></td>
     <td align="center"><strong>重试流程</strong></td>
   </tr>
   <tr>
     <td><img src="docs/assets/terminal.png" width="280" alt="代理终端输出：启动、/status JSON、成本防护"/></td>
-    <td><img src="docs/assets/dsh-models.png" width="280" alt="DSH Models 设置页面，填入 numes-free provider"/></td>
+    <td><img src="docs/assets/dsh-model-picker.png" width="280" alt="DSH 模型选择器中选中 Numes free (auto-failover)"/></td>
     <td><img src="docs/assets/flow.png" width="280" alt="请求生命周期：防护 → max_price → Numes → 流式或重试"/></td>
   </tr>
 </table>
 
-<sub>🛡️ 插图为 **模拟图，非真实截图** — 无用户名、密钥、账号数据。SVG 源文件在 [`docs/assets/`](docs/assets/)；PNG 经 headless Chrome 渲染。</sub>
+<sub>🛡️ `dsh-model-picker.png` 和 `dsh-model-list.png` 是来自 DSH Desktop 0.2.2-rc.3 的**真实截图**（展示 bundle 安装后的提供方）。`terminal.png` 与 `flow.png` 为示意模拟图；SVG 源文件见 [`docs/assets/`](docs/assets/)。</sub>
 
 ---
 
@@ -162,13 +170,16 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 | | |
 |---|---|
-| 🇷🇺 **完整指南 (推荐)** | [docs/SETUP.ru.md](docs/SETUP.ru.md) — 从安装 DSH 到首次响应，含错误分析 |
+| 🇨🇳 **中文完整指南** | [docs/SETUP.zh.md](docs/SETUP.zh.md) — 完整安装、排错与 API 用法 |
 | 🇬🇧 Full setup guide | [docs/SETUP.md](docs/SETUP.md) — same, in English |
+| 🇷🇺 **Полный гайд (RU)** | [docs/SETUP.ru.md](docs/SETUP.ru.md) — от установки DSH до первого ответа |
 | 🔧 Proxy reference | [tools/README.md](tools/README.md) — 所有环境变量、头、行为 |
 | ⚙️ DSH config blocks | [configs/](configs/) — direct and proxy routes |
+| 📦 DSH bundle | [`.dsh-plugin/manifest.json`](.dsh-plugin/manifest.json) + `package.json` — `dsh plugin add github:wwewtech/numes-deepseek-harness` |
 | 📋 Changelog | [CHANGELOG.md](CHANGELOG.md) — 每个版本的变更 |
 | 🛡️ Security & contributing | [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) |
 | 🧪 **Examples** | [`examples/`](examples/) — curl, Python, PowerShell, Node, tool-calls |
+| 📸 **真实截图** | [`dsh-model-picker.png`](docs/assets/dsh-model-picker.png) · [`dsh-model-list.png`](docs/assets/dsh-model-list.png) |
 
 ## ✅ CI 检查什么
 
@@ -179,13 +190,15 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - 所有相对 Markdown 链接可解析；
 - 未提交 Numes 密钥（或 GitHub token）；
 - 每个配置仅列出 `:free` Numes id；
-- 源码仍包含 guard、`max_price`、backoff、`Retry-After`、discovery、fatal-abort 代码。
-- **6 个 ping 测试**：`/ping` 探测整个固定链、返回 `suggestedChain` 顺序、把 `?concurrency` 与 `?timeout` 限制在安全范围内、以同样的 guard 拒绝非 free id、且从不把上游响应体或密钥泄漏到日志。
+- 源码仍包含 guard、`max_price`、backoff、`Retry-After`、discovery、fatal-abort 代码；
+- `package.json` 声明了 `dsh.bundle.patch`、`.dsh-plugin/manifest.json` 指向真实的 `cordis.patch.yml` 且版本一致；
+- **21 个集成测试**（`tests/proxy.test.mjs`）覆盖防护、`/health`、`/status`、`/v1/models`、链路覆盖、404/400、`GET /ping`（含 `suggestedChain` 排序、截断、参数限幅与日志脱敏），以及基于本地 mock 上游的 SSE 流式传输（`stream: true`）、故障转移与 `lastGood` 粘性、`Retry-After` 重试、401 致命中止、413 请求体上限与 `MAX_WAIT_MS`。
 
 本地运行相同检查：
 
 ```bash
 node tools/check-repo.mjs
+npm test
 ```
 
 ## 📄 许可证
