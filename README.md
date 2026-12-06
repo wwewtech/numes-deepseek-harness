@@ -193,7 +193,7 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which ve
 - each config lists only `:free` Numes ids;
 - the source still contains the guard, `max_price`, backoff, `Retry-After`, discovery, and fatal-abort code the README advertises;
 - the **root `package.json`** declares `dsh.bundle.patch`, `.dsh-plugin/manifest.json` references a real `cordis.patch.yml`, and the listed entry file exists;
-- **21 integration tests** (`tests/proxy.test.mjs`) covering the guard, `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), plus mock-upstream end-to-end checks for SSE streaming (`stream: true`), failover + `lastGood` stickiness, `Retry-After` rounds, `401` fatal abort, `413` body limits, and `MAX_WAIT_MS`.
+- **26 integration tests** (`tests/proxy.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, `Retry-After` rounds, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, and `tools/merge-providers.mjs` YAML preservation.
 
 Run the same checks locally:
 

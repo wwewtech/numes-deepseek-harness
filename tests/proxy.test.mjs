@@ -9,10 +9,11 @@
  */
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { extractProvidersFromDump, renderProviders } from '../tools/merge-providers.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const proxyPath = path.join(repo, 'tools', 'numes-free-failover.mjs');
@@ -262,6 +263,13 @@ describe('mock upstream end-to-end proxy behaviour', () => {
           res.end(JSON.stringify({ error: { message: 'no provider' } }));
           return;
         }
+        if (upstreamBehavior.mode === 'stream-abort') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write('data: {"choices":[{"delta":{"content":"part"}}]}\n\n');
+          // Keep stream open until client aborts or test finishes
+          req.on('close', () => { try { res.end(); } catch {} });
+          return;
+        }
         if (upstreamBehavior.mode === 'ping-latency') {
           const delay = body.model === 'mock/slow:free' ? 20 : 120;
           await new Promise(r => setTimeout(r, delay));
@@ -432,5 +440,89 @@ describe('mock upstream end-to-end proxy behaviour', () => {
     assert.equal(json.checked, 2);
     assert.equal(json.truncated, true);
     assert.deepEqual(json.suggestedChain, ['mock/slow:free', 'mock/fast:free']);
+  });
+
+  test('paid author/model slug in JSON body is rejected with 400 without X-Numes-Force-Model', async () => {
+    capturedModels = [];
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'moonshotai/kimi-k3.1-pro', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(res.status, 400);
+    assert.equal(capturedModels.length, 0);
+  });
+
+  test('explicit author/model:free slug in JSON body is tried first ahead of lastGood', async () => {
+    capturedModels = [];
+    upstreamBehavior = { mode: 'ok' };
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'mock/fast:free', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(capturedModels, ['mock/fast:free']);
+  });
+
+  test('client abort mid-stream closes cleanly without crashing proxy', async () => {
+    upstreamBehavior = { mode: 'stream-abort' };
+    const ac = new AbortController();
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'numes-free-auto', stream: true, messages: [] }),
+      signal: ac.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    ac.abort();
+    // Proxy must still respond cleanly to subsequent requests
+    const health = await fetch(`${MOCK_PROXY_BASE}/health`);
+    assert.equal(health.status, 200);
+  });
+});
+
+describe('tools/merge-providers.mjs YAML overlay preservation', () => {
+  test('extractProvidersFromDump and renderProviders preserve indentation, inline values, and dedup numes-free', () => {
+    const sampleDump = [
+      '- id: other-plugin',
+      '  config:',
+      '    enabled: true',
+      '- id: llm-pi-ai',
+      '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+      '  config:',
+      '    providers:',
+      '      custom-openai:',
+      '        displayName: Custom',
+      '        baseURL: https://example.com/v1',
+      '        models:',
+      '          - id: m1',
+      '            maxTokens: 4096',
+      '      empty-map: {}',
+      '      numes-free:',
+      '        baseURL: http://127.0.0.1:9999/v1',
+    ].join('\n');
+
+    const providers = extractProvidersFromDump(sampleDump);
+    assert.deepEqual(Object.keys(providers), ['custom-openai', 'empty-map', 'numes-free']);
+    const rendered = renderProviders(providers, { proxyPort: '8787', apiKeyEnv: 'NUMES_PROXY_PLACEHOLDER' });
+    const lines = rendered.split('\n');
+    assert.ok(lines.includes('      custom-openai:'));
+    assert.ok(lines.includes('        displayName: Custom'));
+    assert.ok(lines.includes('          - id: m1'));
+    assert.ok(lines.includes('            maxTokens: 4096'));
+    assert.ok(lines.includes('      empty-map: {}'));
+    assert.equal(lines.filter(l => l.trim() === 'numes-free:').length, 1);
+    assert.ok(!rendered.includes('9999'));
+  });
+
+  test('merge-providers.mjs --help prints usage and exits 0', () => {
+    const out = execFileSync(process.execPath, [path.join(repo, 'tools', 'merge-providers.mjs'), '--help'], {
+      encoding: 'utf8',
+    });
+    assert.match(out, /Usage: node tools\/merge-providers\.mjs/);
   });
 });

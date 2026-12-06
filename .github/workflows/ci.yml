@@ -33,6 +33,8 @@ jobs:
         run: |
           NUMES_API_KEY=sk-dummy-for-ci NUMES_PROXY_PORT=8799 \
             node tools/numes-free-failover.mjs > /tmp/proxy.log 2>&1 &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
           for i in $(seq 1 20); do
             curl -fsS http://127.0.0.1:8799/health -o /tmp/health.json 2>/dev/null && break
             sleep 0.5
@@ -44,6 +46,8 @@ jobs:
         run: |
           NUMES_API_KEY=sk-dummy-for-ci NUMES_PROXY_PORT=8798 \
             node tools/numes-free-failover.mjs > /tmp/proxy2.log 2>&1 &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
           for i in $(seq 1 20); do
             curl -fsS http://127.0.0.1:8798/health > /dev/null 2>&1 && break
             sleep 0.5

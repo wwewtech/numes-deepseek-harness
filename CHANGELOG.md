@@ -2,6 +2,20 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [1.4.2] — 2026-12-06
+
+### Fixed
+
+- **`tools/merge-providers.mjs` YAML indentation & inline values** — fixed an indentation bug where preserved providers' child keys were shifted onto the same column as the provider name, preserved inline mappings like `{}`, added `--help` / flag-value validation, and exported helpers for unit testing.
+- **JSON `model` free-guard & lifetime cap edges** — an explicit `author/model` slug without `:free` in the JSON body is now rejected with `400` even without `X-Numes-Force-Model` (and an explicit `:free` slug is tried first); fixed a listener leak in `handlePing`; ensured `MAX_WAIT_MS` exits cleanly when remaining budget is below `MIN_BACKOFF_MS`.
+- **Healthcheck workflow permissions & cleanup** — added `issues: write` to `.github/workflows/free-healthcheck.yml` so scheduled failure issue creation does not fail with 403, and added `trap` cleanup for smoke-test background processes in `ci.yml` and `free-healthcheck.yml`.
+- **Square plugin icon** — replaced the duplicated wide `900×240` banner in `assets/logo.svg` with a dedicated `256×256` square emblem for DSH Plugin Manager.
+
+### Added
+
+- **Dependabot & Contributor Covenant 2.1** — added `.github/dependabot.yml` for weekly `github-actions` updates and expanded `CODE_OF_CONDUCT.md` to full Contributor Covenant 2.1 with private vulnerability reporting instructions.
+- **5 more tests (`tests/proxy.test.mjs`, now 26 total)** — covers JSON-body `author/model` guard & `:free` priority, mid-stream client abort, and `tools/merge-providers.mjs` YAML preservation + `--help`.
+
 ## [1.4.1] — 2026-12-06
 
 ### Fixed

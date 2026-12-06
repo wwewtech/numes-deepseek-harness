@@ -297,8 +297,8 @@ async function attempt(model, parsedBody, clientSignal, stream, deadlineMs) {
         ok: true,
         res,
         text: null,
-        cleanup: () => {
-          controller.abort();
+        cleanup: (doneNormally = false) => {
+          if (!doneNormally) controller.abort();
           clientSignal.removeEventListener('abort', onClientAbort);
         },
         ms: Date.now() - started,
@@ -388,8 +388,8 @@ async function handlePing(req, res, url, signal) {
   const results = new Array(models.length);
   let next = 0;
   const clientAbort = new AbortController();
-  const onClientGone = () => clientAbort.abort();
-  res.on('close', () => { if (!res.writableEnded) onClientGone(); });
+  const onClose = () => { if (!res.writableEnded) clientAbort.abort(); };
+  res.on('close', onClose);
   const worker = async () => {
     while (true) {
       const i = next++;
@@ -422,7 +422,7 @@ async function handlePing(req, res, url, signal) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, models.length) }, worker));
-  res.off('close', onClientGone);
+  res.off('close', onClose);
 
   const responded = results.filter(Boolean).filter(r => r.ok).map(r => r.model);
   const failed = results.filter(Boolean).filter(r => !r.ok).map(r => r.model);
@@ -524,11 +524,21 @@ const server = http.createServer(async (req, res) => {
     const chainOverride = req.headers['x-numes-chain'];
     const reqMaxRounds = Number(req.headers['x-numes-max-rounds'] || 0);
     const route = activeChain();
+    const requestedModel = typeof parsed.model === 'string' ? parsed.model.trim() : '';
+    // If a client passes an explicit provider/model slug in JSON without headers
+    // (rather than a short alias like `auto` or `numes-free-auto`), enforce `:free`
+    // immediately and prefer that `:free` model first in the failover order.
+    if (!force && !chainOverride && requestedModel.includes('/')) {
+      try { assertFree(requestedModel); }
+      catch (e) { return sendJson(res, 400, { error: { message: e.message, code: 400 } }); }
+    }
     let chain = chainOverride
       ? String(chainOverride).split(',').map(s => s.trim()).filter(Boolean)
-      : (lastGood && route.includes(lastGood)
-        ? [lastGood, ...route.filter(m => m !== lastGood)]
-        : route);
+      : (!force && requestedModel.includes('/')
+        ? [requestedModel, ...route.filter(m => m !== requestedModel)]
+        : (lastGood && route.includes(lastGood)
+          ? [lastGood, ...route.filter(m => m !== lastGood)]
+          : route));
     if (force) chain = [String(force).trim()];
     try { chain.forEach(assertFree); }
     catch (e) { return sendJson(res, 400, { error: { message: e.message, code: 400 } }); }
@@ -578,16 +588,20 @@ const server = http.createServer(async (req, res) => {
           // the response; failover after partial output is unsafe.
           const reader = r.res.body.getReader();
           let idle = null;
+          let streamDone = false;
           const armIdle = () => new Promise((_, rej) => {
             idle = setTimeout(() => rej(new Error('idle timeout')), IDLE_TIMEOUT_MS);
           });
-          const onAbort = () => { try { reader.cancel(); } catch { /* already closed */ } };
+          const onAbort = () => { reader.cancel().catch(() => {}); };
           clientAbort.signal.addEventListener('abort', onAbort, { once: true });
           try {
             while (!clientGone) {
-              const chunk = await Promise.race([reader.read(), armIdle()]);
+              const readPromise = reader.read();
+              // Avoid unhandled rejection if the idle timer wins the race first.
+              readPromise.catch(() => {});
+              const chunk = await Promise.race([readPromise, armIdle()]);
               clearTimeout(idle);
-              if (chunk.done) break;
+              if (chunk.done) { streamDone = true; break; }
               if (!res.write(Buffer.from(chunk.value)) && !clientGone) {
                 await new Promise((resolve) => {
                   const finish = () => { res.off('close', finish); resolve(); };
@@ -598,11 +612,11 @@ const server = http.createServer(async (req, res) => {
             }
           } catch (err) {
             log(`stream aborted via ${model}: ${err.message}`);
-            try { reader.cancel(); } catch { /* already closed */ }
+            reader.cancel().catch(() => {});
           } finally {
             if (idle) clearTimeout(idle);
             clientAbort.signal.removeEventListener('abort', onAbort);
-            r.cleanup?.();
+            r.cleanup?.(streamDone);
             if (!res.writableEnded) res.end();
           }
           return;
@@ -640,11 +654,18 @@ const server = http.createServer(async (req, res) => {
         log(`round ${round}: honouring upstream Retry-After of ${(wait / 1000).toFixed(0)}s`);
       }
       wait = Math.max(wait, MIN_BACKOFF_MS);
-      // Cap the total request lifetime: do not start a round we cannot
-      // finish before MAX_WAIT_MS since the request arrived.
-      if (MAX_WAIT_MS > 0 && Date.now() + wait > startedAt + MAX_WAIT_MS) {
-        wait = Math.max(MIN_BACKOFF_MS, startedAt + MAX_WAIT_MS - Date.now());
-        log(`round ${round}: clamping wait to ${Math.round(wait / 1000)}s (request lifetime cap ${MAX_WAIT_MS / 1000}s)`);
+      // Cap the total request lifetime: do not sleep past MAX_WAIT_MS or
+      // start another round if less than MIN_BACKOFF_MS of budget remains.
+      if (MAX_WAIT_MS > 0) {
+        const remaining = startedAt + MAX_WAIT_MS - Date.now();
+        if (remaining < MIN_BACKOFF_MS) {
+          log(`round ${round}: request lifetime budget exhausted (${Math.max(0, remaining)}ms left); giving up`);
+          break;
+        }
+        if (wait > remaining) {
+          wait = remaining;
+          log(`round ${round}: clamping wait to ${Math.round(wait / 1000)}s (request lifetime cap ${MAX_WAIT_MS / 1000}s)`);
+        }
       }
       log(`round ${round} exhausted (${totalAttempts} tries); retrying in ${wait / 1000}s`);
       // Sleep in short slices so a disconnecting client aborts promptly.

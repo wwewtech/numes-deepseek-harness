@@ -192,7 +192,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - 每个配置仅列出 `:free` Numes id；
 - 源码仍包含 guard、`max_price`、backoff、`Retry-After`、discovery、fatal-abort 代码；
 - `package.json` 声明了 `dsh.bundle.patch`、`.dsh-plugin/manifest.json` 指向真实的 `cordis.patch.yml` 且版本一致；
-- **21 个集成测试**（`tests/proxy.test.mjs`）覆盖防护、`/health`、`/status`、`/v1/models`、链路覆盖、404/400、`GET /ping`（含 `suggestedChain` 排序、截断、参数限幅与日志脱敏），以及基于本地 mock 上游的 SSE 流式传输（`stream: true`）、故障转移与 `lastGood` 粘性、`Retry-After` 重试、401 致命中止、413 请求体上限与 `MAX_WAIT_MS`。
+- **26 个集成测试**（`tests/proxy.test.mjs`）覆盖防护（含 JSON 请求体中的 `author/model`）、`/health`、`/status`、`/v1/models`、链路覆盖、404/400、`GET /ping`（含 `suggestedChain` 排序、截断、参数限幅与日志脱敏）、基于本地 mock 上游的 SSE 流式传输（`stream: true`）、流中断处理、故障转移与 `lastGood` 粘性、`Retry-After` 重试、401 致命中止、413 请求体上限、`MAX_WAIT_MS` 以及 `tools/merge-providers.mjs` 的 YAML 缩进保留。
 
 本地运行相同检查：
 
