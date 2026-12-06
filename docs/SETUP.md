@@ -2,52 +2,38 @@
 
 **Goal:** make Numes available in DeepSeek Harness (DSH) via its built-in `llm-pi-ai` adapter, and keep free calls on explicit **`author/model:free`** routes.
 
-**Install as a bundle (recommended for new setups):**
+**Install as a bundle (recommended — dynamic UI updates, non-destructive):**
 ```sh
 dsh plugin --profile desktop add github:wwewtech/numes-deepseek-harness
 ```
-Then run the proxy (`node tools/numes-free-failover.mjs`) and select the pre-registered `numes-free` provider in the model picker. The manual steps below are equivalent, just slower.
+The bundle inserts `tools/dsh-plugin.mjs` (`numes-free-plugin`) via `- insert:` in `cordis.patch.yml` **without touching or overwriting your `llm-pi-ai` row**. It connects to `node tools/numes-free-failover.mjs` on `127.0.0.1:8787` if running, or auto-starts an embedded failover proxy from your `NUMES_API_KEY` / `~/.dsh/.credentials.yaml`, and keeps DSH's model picker live via `llm/models-updated` (`$0 · N live` badge + live `:free` entries). Works across both DSH `0.2.2-rc.x` and `0.2.3+`.
 
-**Verify the bundle actually applied the provider registration** (without any manual profile editing):
+**Verify the bundle registered the dynamic plugin:**
 
 ```sh
-dsh --profile desktop --dump-config | grep -A 4 "numes-free"
+dsh --profile <your-profile> --dump-config
 ```
-
-Expected output (Loader-merged view — the same provider you would get editing `cordis.patch.yml` by hand):
+(For a running Electron `desktop` profile, check `dsh plugin --profile desktop list` instead — CLI `--dump-config` refuses Electron-locked profiles.) Look for:
 
 ```yaml
-- id: llm-pi-ai
-  name: '@deepseek-ai/dsh-llm-pi-ai'
-  config:
-    providers:
-      numes-free:
-        displayName: Numes (free, auto-failover)
-        api: openai-completions
-        baseURL: http://127.0.0.1:8787/v1
-        apiKeyEnv: NUMES_PROXY_PLACEHOLDER
-        models:
-          - id: numes-free-auto
-            name: Numes free (auto-failover)
-            contextWindow: 1048576
-            maxTokens: 65536
-            reasoningEfforts: false
+- insert:
+    after: llm
+  plugin:
+    name: numes-deepseek-harness/plugin
 ```
 
-This proves the bundle's `cordis.patch.yml` row targets the existing `llm-pi-ai` plugin and merges my `providers.numes-free` mapping into its config — the convention DSH's official provider guide documents. If the command returns no output, the bundle did not install correctly: re-run `dsh plugin add` against a clean profile.
+> **Migrating from an older static `numes-free` entry in `llm-pi-ai`?** If you previously added `providers.numes-free` under `llm-pi-ai` in `cordis.patch.yml`, `numes-free-plugin` detects the duplicate ID and stays idle so it does not conflict. Remove that static `numes-free` block from `cordis.patch.yml` (and switch `agent-default-model.config.model` to `numes-free-auto` if needed) to hand control over to the live dynamic plugin.
 
-> **⚠️ Caveat — config replacement semantics.** DSH's loader patch dialect says a row with `id: llm-pi-ai` and a `config:` value replaces that existing row's config wholesale, never deep-merges ([composition reference](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md)). For an intentionally stock default profile this is exactly what I want — DSH ships no default OpenAI-compatible provider named `numes-free`, so the bundle's row matches an absent stock setting and the new entry materialises cleanly. **If you already have hand-edited providers on this profile** (other custom `providers.foo` entries), the bundle will replace the entire `config` block including those custom rows, not merge. Use the merge helper below to keep them.
+**Preserve existing providers when configuring `llm-pi-ai` manually (merge helper):**
 
-**Preserve existing providers (merge helper):**
-
-If you have custom providers on `llm-pi-ai`, generate a `--patch` overlay that keeps them and adds `numes-free`:
+If you prefer the manual `llm-pi-ai` custom-provider route (`configs/numes-failover.patch.yml`) instead of the bundle and already have custom entries under `llm-pi-ai`, generate a `--patch` overlay that keeps them and appends `numes-free`:
 
 ```sh
 node tools/merge-providers.mjs --profile <your-profile> > numes-merge.yml
 dsh --profile <your-profile> --patch numes-merge.yml web
 ```
 
-The overlay lands in the user patch layer (above bundles), so later bundle updates cannot wipe your custom providers. The helper reads the live composed config via `dsh --dump-config` and re-emits it with `numes-free` appended.
+The overlay lands in the user patch layer, keeping custom providers intact. The manual GUI guide below requires zero bundles and changes nothing automatically.
 
 Verified 17 November 2026 on DSH Desktop 0.2.2-rc.3, Windows, a USD Numes key. Re-verified 18 November 2026: DSH rc.4/rc.5 only changed server-side search and bug fixes — the provider configuration flow and keys handling described below are unchanged. This guide shows the manual GUI path and does not change your profile by itself; it is independent of both services. The repo can *also* be installed as a DSH bundle (`dsh plugin add ...`), which is the fast track in step 8.3 — the manual path here is for people who want to see every setting before trusting an installer.
 

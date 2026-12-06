@@ -52,6 +52,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { pathToFileURL } from 'node:url';
 
 function numEnv(name, fallback, min = 0) {
   const raw = process.env[name];
@@ -60,24 +61,7 @@ function numEnv(name, fallback, min = 0) {
   return Number.isFinite(n) && n >= min ? n : fallback;
 }
 
-const PORT = numEnv('NUMES_PROXY_PORT', 8787, 1);
-const HOST = '127.0.0.1';
-const UPSTREAM = process.env.NUMES_UPSTREAM || 'https://api.numes.ai/api/v1';
-const HEADER_TIMEOUT_MS = numEnv('NUMES_PROXY_HEADER_TIMEOUT_MS', 180000, 1);
-const BODY_TIMEOUT_MS = numEnv('NUMES_PROXY_BODY_TIMEOUT_MS', 300000, 1);
-const IDLE_TIMEOUT_MS = numEnv('NUMES_PROXY_IDLE_TIMEOUT_MS', 120000, 1);
-
 const DEFAULT_BACKOFF_MS = [5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000];
-const BACKOFF_MS = (process.env.NUMES_PROXY_BACKOFF_MS || DEFAULT_BACKOFF_MS.join(','))
-  .split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n >= 0);
-const MAX_ROUNDS = numEnv('NUMES_PROXY_MAX_ROUNDS', 0, 0);
-const DISCOVERY_MS = numEnv('NUMES_PROXY_DISCOVERY_MS', 300_000, 0);
-const MIN_BACKOFF_MS = numEnv('NUMES_PROXY_MIN_BACKOFF_MS', 1_000, 0);
-// Never keep a request hanging past this, whatever the backoff table or
-// Retry-After hints say: a caller (DSH) with its own idle timeout otherwise
-// drops the connection while the proxy is still "about to retry".
-const MAX_WAIT_MS = numEnv('NUMES_PROXY_MAX_WAIT_MS', 900_000, 0);
-
 const DEFAULT_CHAIN = [
   'moonshotai/kimi-k3.1-pro:free',
   'deepseek/deepseek-v4.1-flash:free',
@@ -90,145 +74,25 @@ const DEFAULT_CHAIN = [
   'uniboshi/kimi-k3-abliterated-v1:free',
 ];
 
-const CHAIN = (process.env.NUMES_CHAIN || DEFAULT_CHAIN.join(','))
-  .split(',').map(s => s.trim()).filter(Boolean);
-
-// Live catalogue state, refreshed from GET /models by discoverFreeModels().
-// autoChain holds the free IDs the key can currently see; CHAIN stays the
-// user's explicit preference.  Active chain = autoChain when discovery has
-// data and the user did not pin NUMES_CHAIN.
-let autoChain = null;
-let lastDiscovery = null;
-const pinnedChain = Boolean(process.env.NUMES_CHAIN);
-
 // Free-model guard: strip a `:free` model down to its paid twin?  Never.
 // Any model id that reaches the upstream MUST end with :free.  Guard on
 // both the configured chain and per-request overrides.
-function assertFree(id) {
+export function assertFree(id) {
   if (typeof id !== 'string' || !id.endsWith(':free')) {
     throw new Error(`refusing non-free model "${id}" (paid endpoints are off-limits)`);
   }
   return id;
 }
-CHAIN.forEach(assertFree);
 
-function resolveKey() {
+export function resolveKey() {
   if (process.env.NUMES_API_KEY) return process.env.NUMES_API_KEY;
   try {
-    const file = path.join(os.homedir(), '.dsh', '.credentials.yaml');
+    const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+    const file = path.join(dshHome, '.credentials.yaml');
     const m = fs.readFileSync(file, 'utf8').match(/^\s*NUMES_API_KEY:\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s#\r\n]+))/m);
     if (m) return m[1] || m[2] || m[3];
   } catch { /* fall through */ }
   return null;
-}
-
-const KEY = resolveKey();
-if (!KEY) {
-  console.error('[numes-proxy] no key: set NUMES_API_KEY or store it in ~/.dsh/.credentials.yaml');
-  process.exit(1);
-}
-
-let lastGood = null;
-const stats = {
-  started: new Date().toISOString(),
-  attempts: 0, successes: 0, failovers: 0, failures: 0,
-  rounds: 0, retries: 0, lastError: null,
-  pings: 0, pingFailures: 0,
-};
-
-const log = (...a) => console.log(new Date().toISOString(), ...a);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-/** The model list routing actually uses right now. */
-function activeChain() {
-  return !pinnedChain && autoChain && autoChain.length ? autoChain : CHAIN;
-}
-
-/**
- * Catalogue discovery: GET /models returns every model the key can see;
- * free entries appear as their own `:free` rows.  Refresh autoChain so a
- * removed free offer disappears from routing and a new one joins it,
- * without touching a user-pinned NUMES_CHAIN.  Failure keeps the last
- * good list; discovery never blocks or kills requests.
- */
-async function discoverFreeModels() {
-  try {
-    const res = await fetch(`${UPSTREAM}/models`, {
-      headers: { Authorization: `Bearer ${KEY}` },
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const list = await res.json();
-    const free = (list.data || [])
-      .map(m => m.id)
-      .filter(id => typeof id === 'string' && id.endsWith(':free'));
-    stats.discovered = { free: free.length, at: new Date().toISOString() };
-    if (free.length) {
-      const before = autoChain ? autoChain.join(',') : '(none)';
-      autoChain = free;
-      if (before !== free.join(',')) {
-        log(`discovery: ${free.length} free models in catalogue${pinnedChain ? ' (NUMES_CHAIN pinned, not applied)' : ''}`);
-        if (!pinnedChain) log(`discovery: chain now ${free.join(', ')}`);
-      }
-    } else {
-      log('discovery: 0 free models in catalogue (keeping current chain)');
-    }
-    lastDiscovery = new Date().toISOString();
-  } catch (err) {
-    log(`discovery failed (keeping last list): ${err.message}`);
-  }
-}
-
-const MAX_BODY_BYTES = numEnv('NUMES_PROXY_MAX_BODY_BYTES', 32 * 1024 * 1024, 1);
-// GET /ping: how long one probe may take, how many run at once, and how many
-// models a single call may probe. Probes are the cheapest real request the
-// upstream has (1 token of output), so the defaults stay gentle on a free
-// key while still answering "is anything alive?" in seconds.
-const PING_TIMEOUT_MS = numEnv('NUMES_PROXY_PING_TIMEOUT_MS', 60_000, 1);
-const PING_CONCURRENCY = numEnv('NUMES_PROXY_PING_CONCURRENCY', 4, 1);
-const PING_MAX_MODELS = numEnv('NUMES_PROXY_PING_MAX_MODELS', 40, 1);
-
-/**
- * Read a request body with a size cap and a read deadline, so one oversized
- * or half-sent request cannot pin memory or a socket forever.
- */
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    const cl = Number(req.headers['content-length']);
-    if (Number.isFinite(cl) && cl > MAX_BODY_BYTES) {
-      req.pause();
-      reject(new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`));
-      return;
-    }
-    const chunks = [];
-    let size = 0;
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      req.pause();
-      reject(new Error('request body timeout'));
-    }, BODY_TIMEOUT_MS);
-    const done = (fn, arg) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(arg);
-    };
-    req.on('data', (c) => {
-      if (settled) return;
-      size += c.length;
-      if (size > MAX_BODY_BYTES) {
-        req.pause();
-        done(reject, new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`));
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => done(resolve, Buffer.concat(chunks)));
-    req.on('error', (err) => done(reject, err));
-    req.on('aborted', () => done(reject, new Error('client aborted')));
-  });
 }
 
 /**
@@ -243,79 +107,6 @@ function parseRetryAfter(value) {
   return Number.isFinite(when) ? Math.max(0, when - Date.now()) : 0;
 }
 
-/**
- * One upstream try. Returns {ok:true,text,ms} or {ok:false,status,body}.
- * Errors that mean "the account is dead" are marked fatal.
- * `deadlineMs` bounds the call (headers plus body): free models can need a
- * minute to first output, so callers say how patient they are.
- */
-async function attempt(model, parsedBody, clientSignal, stream, deadlineMs) {
-  assertFree(model);
-  const controller = new AbortController();
-  const onClientAbort = () => controller.abort();
-  clientSignal.addEventListener('abort', onClientAbort, { once: true });
-  const deadline = deadlineMs || (stream ? HEADER_TIMEOUT_MS : BODY_TIMEOUT_MS);
-  const timer = setTimeout(() => controller.abort(new Error(`no response within ${deadline} ms`)), deadline);
-  const started = Date.now();
-  let streamingSuccess = false;
-  try {
-    const res = await fetch(`${UPSTREAM}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${KEY}`,
-        'Content-Type': 'application/json',
-        Accept: stream ? 'text/event-stream' : 'application/json',
-      },
-      body: JSON.stringify({
-        ...parsedBody,
-        model,
-        // Second free-guard: cap every rate at zero per request, so even a
-        // catalogue mistake cannot route this call to a paid endpoint.
-        // Merged, not replaced: a caller-supplied provider block keeps its
-        // own fields, but the zero cap always wins.
-        provider: {
-          ...(parsedBody.provider && typeof parsedBody.provider === 'object' ? parsedBody.provider : {}),
-          max_price: { prompt: 0, completion: 0 },
-        },
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      const fatal = res.status === 401 || res.status === 402 || res.status === 403;
-      // 429 rate_limited and 503 service_unavailable can carry Retry-After:
-      // the platform's own "wait this long" hint, in seconds or as a date.
-      const retryAfter = parseRetryAfter(res.headers.get('retry-after'));
-      return { ok: false, status: res.status, body: text.slice(0, 400), fatal, retryAfter };
-    }
-    if (stream) {
-      if (!res.body) {
-        return { ok: false, status: 502, body: 'upstream returned empty stream body' };
-      }
-      streamingSuccess = true;
-      return {
-        ok: true,
-        res,
-        text: null,
-        cleanup: (doneNormally = false) => {
-          if (!doneNormally) controller.abort();
-          clientSignal.removeEventListener('abort', onClientAbort);
-        },
-        ms: Date.now() - started,
-      };
-    }
-    // Read the body under the same deadline: otherwise the timer is cleared
-    // as soon as the headers arrive and a stalled body hangs forever.
-    const text = await res.text();
-    return { ok: true, res: null, text, ms: Date.now() - started };
-  } catch (err) {
-    return { ok: false, status: 0, body: String(err?.cause?.message || err?.message || err) };
-  } finally {
-    clearTimeout(timer);
-    if (!streamingSuccess) clientSignal.removeEventListener('abort', onClientAbort);
-  }
-}
-
 function sendJson(res, status, obj) {
   if (res.writableEnded) return;
   if (res.headersSent) { res.end(); return; }
@@ -324,6 +115,242 @@ function sendJson(res, status, obj) {
   res.writeHead(status, headers);
   res.end(JSON.stringify(obj));
 }
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/**
+ * Create an isolated local failover proxy instance. Useful both from the CLI
+ * entrypoint and embedded inside the DSH plugin (`tools/dsh-plugin.mjs`).
+ */
+export function createProxy(options = {}) {
+  const PORT = options.port !== undefined ? options.port : numEnv('NUMES_PROXY_PORT', 8787, 1);
+  let boundPort = PORT;
+  const HOST = '127.0.0.1';
+  const UPSTREAM = options.upstream || process.env.NUMES_UPSTREAM || 'https://api.numes.ai/api/v1';
+  const HEADER_TIMEOUT_MS = numEnv('NUMES_PROXY_HEADER_TIMEOUT_MS', 180000, 1);
+  const BODY_TIMEOUT_MS = numEnv('NUMES_PROXY_BODY_TIMEOUT_MS', 300000, 1);
+  const IDLE_TIMEOUT_MS = numEnv('NUMES_PROXY_IDLE_TIMEOUT_MS', 120000, 1);
+
+  const BACKOFF_MS = (process.env.NUMES_PROXY_BACKOFF_MS || DEFAULT_BACKOFF_MS.join(','))
+    .split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n >= 0);
+  const MAX_ROUNDS = numEnv('NUMES_PROXY_MAX_ROUNDS', 0, 0);
+  const DISCOVERY_MS = options.discoveryMs !== undefined ? options.discoveryMs : numEnv('NUMES_PROXY_DISCOVERY_MS', 300_000, 0);
+  const MIN_BACKOFF_MS = numEnv('NUMES_PROXY_MIN_BACKOFF_MS', 1_000, 0);
+  // Never keep a request hanging past this, whatever the backoff table or
+  // Retry-After hints say: a caller (DSH) with its own idle timeout otherwise
+  // drops the connection while the proxy is still "about to retry".
+  const MAX_WAIT_MS = numEnv('NUMES_PROXY_MAX_WAIT_MS', 900_000, 0);
+
+  const CHAIN = (options.chain || (process.env.NUMES_CHAIN || DEFAULT_CHAIN.join(','))
+    .split(',').map(s => s.trim()).filter(Boolean));
+  CHAIN.forEach(assertFree);
+
+  const pinnedChain = Boolean(options.chain || process.env.NUMES_CHAIN);
+  const KEY = options.apiKey || resolveKey();
+  if (!KEY) {
+    throw new Error('no Numes key: set NUMES_API_KEY or store it in ~/.dsh/.credentials.yaml');
+  }
+
+  let autoChain = null;
+  let lastGood = null;
+  const discoveredMeta = new Map();
+  const stats = {
+    started: new Date().toISOString(),
+    attempts: 0, successes: 0, failovers: 0, failures: 0,
+    rounds: 0, retries: 0, lastError: null,
+    pings: 0, pingFailures: 0,
+  };
+
+  const log = options.log || ((...a) => console.log(new Date().toISOString(), ...a));
+  const onDiscovery = typeof options.onDiscovery === 'function' ? options.onDiscovery : null;
+
+  /** The model list routing actually uses right now. */
+  function activeChain() {
+    return !pinnedChain && autoChain && autoChain.length ? autoChain : CHAIN;
+  }
+
+  function listModelsPayload() {
+    return activeChain().map(id => {
+      const meta = discoveredMeta.get(id);
+      return {
+        id,
+        object: 'model',
+        owned_by: 'numes-free-failover',
+        ...(meta?.name ? { name: meta.name } : {}),
+        ...(meta?.contextWindow ? { context_window: meta.contextWindow } : {}),
+        ...(meta?.maxTokens ? { max_tokens: meta.maxTokens } : {}),
+      };
+    });
+  }
+
+  /**
+   * Catalogue discovery: GET /models returns every model the key can see;
+   * free entries appear as their own `:free` rows.  Refresh autoChain so a
+   * removed free offer disappears from routing and a new one joins it,
+   * without touching a user-pinned NUMES_CHAIN.  Failure keeps the last
+   * good list; discovery never blocks or kills requests.
+   */
+  async function discoverFreeModels() {
+    try {
+      const res = await fetch(`${UPSTREAM}/models`, {
+        headers: { Authorization: `Bearer ${KEY}` },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const list = await res.json();
+      const freeRows = (list.data || []).filter(m => typeof m?.id === 'string' && m.id.endsWith(':free'));
+      const free = freeRows.map(m => m.id);
+      const before = autoChain ? autoChain.join(',') : '(none)';
+      stats.discovered = { free: free.length, at: new Date().toISOString() };
+      for (const row of freeRows) {
+        const cw = Number(row.context_length);
+        const mt = Number(row.top_provider?.max_completion_tokens ?? row.max_completion_tokens);
+        discoveredMeta.set(row.id, {
+          id: row.id,
+          name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : null,
+          contextWindow: Number.isFinite(cw) && cw > 0 ? cw : null,
+          maxTokens: Number.isFinite(mt) && mt > 0 ? mt : null,
+        });
+      }
+      if (free.length) {
+        autoChain = free;
+        if (before !== free.join(',')) {
+          log(`discovery: ${free.length} free models in catalogue${pinnedChain ? ' (NUMES_CHAIN pinned, not applied)' : ''}`);
+          if (!pinnedChain) log(`discovery: chain now ${free.join(', ')}`);
+          onDiscovery?.(listModelsPayload());
+        }
+      } else {
+        log('discovery: 0 free models in catalogue (keeping current chain)');
+      }
+    } catch (err) {
+      log(`discovery failed (keeping last list): ${err.message}`);
+    }
+  }
+
+  const MAX_BODY_BYTES = numEnv('NUMES_PROXY_MAX_BODY_BYTES', 32 * 1024 * 1024, 1);
+  // GET /ping: how long one probe may take, how many run at once, and how many
+  // models a single call may probe. Probes are the cheapest real request the
+  // upstream has (1 token of output), so the defaults stay gentle on a free
+  // key while still answering "is anything alive?" in seconds.
+  const PING_TIMEOUT_MS = numEnv('NUMES_PROXY_PING_TIMEOUT_MS', 60_000, 1);
+  const PING_CONCURRENCY = numEnv('NUMES_PROXY_PING_CONCURRENCY', 4, 1);
+  const PING_MAX_MODELS = numEnv('NUMES_PROXY_PING_MAX_MODELS', 40, 1);
+
+  /**
+   * Read a request body with a size cap and a read deadline, so one oversized
+   * or half-sent request cannot pin memory or a socket forever.
+   */
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const cl = Number(req.headers['content-length']);
+      if (Number.isFinite(cl) && cl > MAX_BODY_BYTES) {
+        req.pause();
+        reject(new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        req.pause();
+        reject(new Error('request body timeout'));
+      }, BODY_TIMEOUT_MS);
+      const done = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(arg);
+      };
+      req.on('data', (c) => {
+        if (settled) return;
+        size += c.length;
+        if (size > MAX_BODY_BYTES) {
+          req.pause();
+          done(reject, new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`));
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on('end', () => done(resolve, Buffer.concat(chunks)));
+      req.on('error', (err) => done(reject, err));
+      req.on('aborted', () => done(reject, new Error('client aborted')));
+    });
+  }
+
+  /**
+   * One upstream try. Returns {ok:true,text,ms} or {ok:false,status,body}.
+   * Errors that mean "the account is dead" are marked fatal.
+   * `deadlineMs` bounds the call (headers plus body): free models can need a
+   * minute to first output, so callers say how patient they are.
+   */
+  async function attempt(model, parsedBody, clientSignal, stream, deadlineMs) {
+    assertFree(model);
+    const controller = new AbortController();
+    const onClientAbort = () => controller.abort();
+    clientSignal.addEventListener('abort', onClientAbort, { once: true });
+    const deadline = deadlineMs || (stream ? HEADER_TIMEOUT_MS : BODY_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(new Error(`no response within ${deadline} ms`)), deadline);
+    const started = Date.now();
+    let streamingSuccess = false;
+    try {
+      const res = await fetch(`${UPSTREAM}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${KEY}`,
+          'Content-Type': 'application/json',
+          Accept: stream ? 'text/event-stream' : 'application/json',
+        },
+        body: JSON.stringify({
+          ...parsedBody,
+          model,
+          // Second free-guard: cap every rate at zero per request, so even a
+          // catalogue mistake cannot route this call to a paid endpoint.
+          // Merged, not replaced: a caller-supplied provider block keeps its
+          // own fields, but the zero cap always wins.
+          provider: {
+            ...(parsedBody.provider && typeof parsedBody.provider === 'object' ? parsedBody.provider : {}),
+            max_price: { prompt: 0, completion: 0 },
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        const fatal = res.status === 401 || res.status === 402 || res.status === 403;
+        // 429 rate_limited and 503 service_unavailable can carry Retry-After:
+        // the platform's own "wait this long" hint, in seconds or as a date.
+        const retryAfter = parseRetryAfter(res.headers.get('retry-after'));
+        return { ok: false, status: res.status, body: text.slice(0, 400), fatal, retryAfter };
+      }
+      if (stream) {
+        if (!res.body) {
+          return { ok: false, status: 502, body: 'upstream returned empty stream body' };
+        }
+        streamingSuccess = true;
+        return {
+          ok: true,
+          res,
+          text: null,
+          cleanup: (doneNormally = false) => {
+            if (!doneNormally) controller.abort();
+            clientSignal.removeEventListener('abort', onClientAbort);
+          },
+          ms: Date.now() - started,
+        };
+      }
+      // Read the body under the same deadline: otherwise the timer is cleared
+      // as soon as the headers arrive and a stalled body hangs forever.
+      const text = await res.text();
+      return { ok: true, res: null, text, ms: Date.now() - started };
+    } catch (err) {
+      return { ok: false, status: 0, body: String(err?.cause?.message || err?.message || err) };
+    } finally {
+      clearTimeout(timer);
+      if (!streamingSuccess) clientSignal.removeEventListener('abort', onClientAbort);
+    }
+  }
 
 /**
  * Answer "which free models actually answer?" — GET /ping.
@@ -461,7 +488,7 @@ const server = http.createServer(async (req, res) => {
   });
 
   try {
-    const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`);
+    const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${boundPort}`}`);
     const routePath = url.pathname;
     if (req.method === 'GET' && (routePath === '/health' || routePath === '/v1/health')) {
       return sendJson(res, 200, { ok: true, lastGood, chain: activeChain(), backoff: BACKOFF_MS, stats });
@@ -471,7 +498,7 @@ const server = http.createServer(async (req, res) => {
       // and how the retry engine has been doing since start.
       return sendJson(res, 200, {
         ok: true,
-        proxy: { host: HOST, port: PORT, upstream: UPSTREAM, started: stats.started },
+        proxy: { host: HOST, port: boundPort, upstream: UPSTREAM, started: stats.started },
         free: {
           pinnedChain,
           models: activeChain(),
@@ -493,7 +520,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && (routePath === '/v1/models' || routePath === '/models')) {
       return sendJson(res, 200, {
         object: 'list',
-        data: activeChain().map(id => ({ id, object: 'model', owned_by: 'numes-free-failover' })),
+        data: listModelsPayload(),
       });
     }
     if (req.method === 'GET' && (routePath === '/ping' || routePath === '/v1/ping')) {
@@ -698,27 +725,66 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  log(`listening on http://${HOST}:${PORT} (chain of ${CHAIN.length} free models)`);
-  log(`upstream ${UPSTREAM}; key source: ${process.env.NUMES_API_KEY ? 'env' : '~/.dsh/.credentials.yaml'}`);
-  log(`retry rounds: backoff ${BACKOFF_MS.map(m => m / 1000 + 's').join(' → ') || 'none'}${BACKOFF_MS.length ? ' → then ' + (BACKOFF_MS[BACKOFF_MS.length - 1] / 1000) + 's forever' : ''}, max rounds ${MAX_ROUNDS || '∞'}`);
-  log(`free guard: :free suffix + provider.max_price{0,0} on every request; paid routes impossible`);
-  log(`request lifetime cap: ${MAX_WAIT_MS > 0 ? (MAX_WAIT_MS / 1000) + 's' : 'none'}`);
-  if (DISCOVERY_MS > 0) {
-    log(`catalogue discovery: every ${DISCOVERY_MS / 1000}s from GET /models${pinnedChain ? ' (NUMES_CHAIN pinned: discovery is informational)' : ''}`);
-    void discoverFreeModels();
-    setInterval(() => { void discoverFreeModels(); }, DISCOVERY_MS).unref();
-  } else {
-    log('catalogue discovery: disabled (NUMES_PROXY_DISCOVERY_MS=0)');
-  }
-});
+  let discoveryTimer = null;
 
-// Close the listener on shutdown so a restart can rebind the port at once.
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => {
-    log(`${signal}: closing listener`);
-    server.close(() => process.exit(0));
-    // Do not wait forever for in-flight rounds (they can span minutes).
-    setTimeout(() => process.exit(0), 3_000).unref();
-  });
+  function start() {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(PORT, HOST, () => {
+        server.off('error', reject);
+        boundPort = server.address().port;
+        if (!options.quiet) {
+          log(`listening on http://${HOST}:${boundPort} (chain of ${CHAIN.length} free models)`);
+          log(`upstream ${UPSTREAM}; key source: ${options.apiKey ? 'explicit' : (process.env.NUMES_API_KEY ? 'env' : '~/.dsh/.credentials.yaml')}`);
+          log(`retry rounds: backoff ${BACKOFF_MS.map(m => m / 1000 + 's').join(' → ') || 'none'}${BACKOFF_MS.length ? ' → then ' + (BACKOFF_MS[BACKOFF_MS.length - 1] / 1000) + 's forever' : ''}, max rounds ${MAX_ROUNDS || '∞'}`);
+          log(`free guard: :free suffix + provider.max_price{0,0} on every request; paid routes impossible`);
+          log(`request lifetime cap: ${MAX_WAIT_MS > 0 ? (MAX_WAIT_MS / 1000) + 's' : 'none'}`);
+        }
+        if (DISCOVERY_MS > 0) {
+          if (!options.quiet) log(`catalogue discovery: every ${DISCOVERY_MS / 1000}s from GET /models${pinnedChain ? ' (NUMES_CHAIN pinned: discovery is informational)' : ''}`);
+          void discoverFreeModels();
+          discoveryTimer = setInterval(() => { void discoverFreeModels(); }, DISCOVERY_MS);
+          discoveryTimer.unref?.();
+        } else if (!options.quiet) {
+          log('catalogue discovery: disabled (NUMES_PROXY_DISCOVERY_MS=0)');
+        }
+        if (options.unref) server.unref();
+        resolve({
+          server,
+          port: boundPort,
+          url: `http://${HOST}:${boundPort}`,
+          discoverFreeModels,
+          activeChain,
+          listModelsPayload,
+          close: () => new Promise(done => {
+            if (discoveryTimer) clearInterval(discoveryTimer);
+            server.close(() => done());
+            server.closeAllConnections?.();
+          }),
+        });
+      });
+    });
+  }
+
+  return { start, server, discoverFreeModels, activeChain, listModelsPayload };
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  const key = resolveKey();
+  if (!key) {
+    console.error('[numes-proxy] no key: set NUMES_API_KEY or store it in ~/.dsh/.credentials.yaml');
+    process.exit(1);
+  }
+  const proxy = createProxy({ apiKey: key });
+  const running = await proxy.start();
+  // Close the listener on shutdown so a restart can rebind the port at once.
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      console.log(new Date().toISOString(), `${signal}: closing listener`);
+      void running.close().then(() => process.exit(0));
+      // Do not wait forever for in-flight rounds (they can span minutes).
+      setTimeout(() => process.exit(0), 3_000).unref();
+    });
+  }
 }

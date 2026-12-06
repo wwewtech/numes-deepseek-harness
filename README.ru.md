@@ -3,13 +3,13 @@
 **Начните установку здесь: [полный пошаговый гайд](docs/SETUP.ru.md).**
 [English](README.md) · [中文](README.zh.md) · [Full guide (EN)](docs/SETUP.md) · [完整设置指南 (中文)](docs/SETUP.zh.md) · [Changelog](CHANGELOG.md)
 
-Два способа: настроить Numes в уже существующем DSH через `Settings → Models` с маршрутом `llm-pi-ai` — или поставить репозиторий как DSH bundle одной командой. Локальный прокси ниже нужен только для автоматического перебора бесплатных моделей.
+Два способа: настроить Numes в уже существующем DSH через `Settings → Models` с маршрутом `llm-pi-ai` — или поставить репозиторий как DSH bundle одной командой (динамический плагин [`tools/dsh-plugin.mjs`](tools/dsh-plugin.mjs), который сам обновляет список живых `:free` моделей в UI без перезапуска DSH).
 
-**Установка одной командой как DSH bundle:**
+**Установка одной командой как DSH bundle (рекомендуется):**
 ```
 dsh plugin --profile desktop add github:wwewtech/numes-deepseek-harness
 ```
-Бандл добавит в профиль `cordis.patch.yml` и зарегистрирует провайдер `numes-free` через встроенный адаптер `llm-pi-ai`. Прокси ниже запускать всё ещё нужно.
+Бандл добавит плагин `numes-free-plugin` через `- insert:` в `cordis.patch.yml` **без перезаписи `llm-pi-ai` и существующих провайдеров** и без фейковых API-ключей. Если локальный прокси на `127.0.0.1:8787` запущен — плагин подключится к нему; если нет, а `NUMES_API_KEY` (или `~/.dsh/.credentials.yaml`) задан — поднимет встроенный failover-прокси сам. Живые `:free` модели и бейдж `$0 · N live` в пикере DSH обновляются автоматически по событию `llm/models-updated`.
 
 ## Краткая установка
 

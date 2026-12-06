@@ -146,8 +146,17 @@ const rootPatch = path.join(root, 'cordis.patch.yml');
 if (!fs.existsSync(rootPatch)) problems.push('root cordis.patch.yml missing (bundle points at it)');
 else {
   const text = fs.readFileSync(rootPatch, 'utf8');
-  if (!/- id: llm-pi-ai/.test(text)) problems.push('cordis.patch.yml does not register an llm-pi-ai provider');
-  else note('cordis.patch.yml registers a provider');
+  if (!/numes-deepseek-harness\/plugin/.test(text) && !/- id: llm-pi-ai/.test(text)) {
+    problems.push('cordis.patch.yml does not register numes-deepseek-harness/plugin or an llm-pi-ai provider');
+  } else {
+    note('cordis.patch.yml registers Numes dynamic DSH plugin');
+  }
+}
+if (pkg && (!pkg.exports?.['./plugin'] || !pkg.files?.includes('tools/dsh-plugin.mjs'))) {
+  problems.push('package.json must export ./plugin and list tools/dsh-plugin.mjs in files');
+}
+if (!fs.existsSync(path.join(root, 'tools', 'dsh-plugin.mjs'))) {
+  problems.push('tools/dsh-plugin.mjs missing (referenced by cordis.patch.yml)');
 }
 
 // 6. Community files --------------------------------------------------------

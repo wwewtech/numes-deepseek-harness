@@ -25,7 +25,7 @@
 > [Numes](https://numes.ai) is an OpenAI-compatible model marketplace where some offers are **`$0`** — routed via `author/model:free`, they *cannot* fall back to a paid endpoint.
 > [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) is a plugin-based coding agent.
 >
-> This repo glues them together: installable as a **DSH bundle** or with **zero plugin setup** via one `Custom model API` form and a local proxy that never gives up and never spends a cent.
+> This repo glues them together: installable as a **non-destructive DSH bundle** (live `:free` UI picker updates + embedded proxy fallback) or with **zero plugin setup** via one `Custom model API` form and a local proxy that never gives up and never spends a cent.
 
 ---
 
@@ -45,7 +45,7 @@
 
 ## 🚀 Quick start (2 minutes)
 
-> Prefer installing as a DSH bundle? `dsh plugin --profile <your-profile> add github:wwewtech/numes-deepseek-harness` — the bundle merges `cordis.patch.yml` into the profile and registers the `numes-free` provider for you. You still need to run the proxy below. **Note**: the loader semantics replace the matched `llm-pi-ai` row's `config` wholesale — existing hand-edited providers on that row will be overwritten. Use `node tools/merge-providers.mjs --profile <name> > numes-merge.yml` + `dsh --patch numes-merge.yml` to preserve them. Verify with `dsh --profile <your-profile> --dump-config | grep -A 4 numes-free` — expected: the provider printed by the Loader.
+> Prefer installing as a DSH bundle? `dsh plugin --profile <your-profile> add github:wwewtech/numes-deepseek-harness` — the bundle mounts [`tools/dsh-plugin.mjs`](tools/dsh-plugin.mjs) (`numes-free-plugin`) via `- insert:` in [`cordis.patch.yml`](cordis.patch.yml) **without modifying or overwriting `llm-pi-ai`**. It attaches to `127.0.0.1:8787` when running (or auto-starts an embedded failover proxy from your Numes key), tracks `/v1/models`, and emits `llm/models-updated` so `numes-free-auto` (`$0 · N live`) and every live `:free` model stay current in DSH's picker without a restart or placeholder key. Verify with `dsh --profile <your-profile> --dump-config` (look for `numes-deepseek-harness/plugin`) or `dsh plugin --profile <your-profile> list`.
 
 **1.** Create a Numes **inference key** at [numes.ai/dashboard/keys](https://numes.ai/dashboard/keys) (currency is permanent; free requests need a verified email).
 
@@ -192,8 +192,8 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which ve
 - no Numes key (or GitHub token) is committed;
 - each config lists only `:free` Numes ids;
 - the source still contains the guard, `max_price`, backoff, `Retry-After`, discovery, and fatal-abort code the README advertises;
-- the **root `package.json`** declares `dsh.bundle.patch`, `.dsh-plugin/manifest.json` references a real `cordis.patch.yml`, and the listed entry file exists;
-- **26 integration tests** (`tests/proxy.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, `Retry-After` rounds, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, and `tools/merge-providers.mjs` YAML preservation.
+- the **root `package.json`** exports `./plugin` (`tools/dsh-plugin.mjs`), `cordis.patch.yml` mounts `numes-deepseek-harness/plugin` non-destructively (without clobbering `llm-pi-ai`), and `.dsh-plugin/manifest.json` + entry files resolve cleanly;
+- **31 integration tests** (`tests/proxy.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, `Retry-After` rounds, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, `tools/merge-providers.mjs` YAML preservation, and `tools/dsh-plugin.mjs` dynamic catalogue sync (`$0 · N live` badges, `llm/models-updated` events, tool-call repair, SSE chunking, and embedded proxy lifecycle).
 
 Run the same checks locally:
 

@@ -2,43 +2,43 @@
 
 **目标：** 通过内置适配器 `llm-pi-ai` 在 DeepSeek Harness（DSH）中添加 Numes，将免费调用严格锁定在 **`author/model:free`** 路由上。
 
-**作为捆绑包安装（推荐新装机使用）：**
+**作为捆绑包安装（推荐 — 动态刷新 UI 且不覆盖 `llm-pi-ai`）：**
 ```sh
 dsh plugin --profile desktop add github:wwewtech/numes-deepseek-harness
 ```
-接着启动代理（`node tools/numes-free-failover.mjs`），在模型选择框中选择预注册的 `numes-free` 即可。下面的手动步骤与该方式等价，只是更繁琐。
+捆绑会通过 `cordis.patch.yml` 中的 `- insert:` 挂载 `tools/dsh-plugin.mjs`（`numes-free-plugin`），**完全不改动或覆盖你现有的 `llm-pi-ai` 配置**。它会自动连接 `127.0.0.1:8787` 上运行的本地代理（若未运行，则会用 `NUMES_API_KEY` / `~/.dsh/.credentials.yaml` 自动启动嵌入式故障转移代理），并通过 `llm/models-updated` 实时刷新 DSH 模型选择器（显示 `$0 · N live` 标签与在线 `:free` 模型）。同时兼容 DSH `0.2.2-rc.x` 和 `0.2.3+`。
 
-**验证捆绑确实应用了提供方注册（无需手动修改 profile）：**
+**验证捆绑已挂载动态插件：**
 
 ```sh
-dsh --profile desktop --dump-config | grep -A 4 "numes-free"
+dsh plugin --profile desktop list
+```
+或对未被 Electron 占用的 profile 运行：
+```sh
+dsh --profile <你的-profile> --dump-config
 ```
 
-若看到如下 Loader 合并视图即证明 bundle 的 `cordis.patch.yml` 行已作用于现有 `llm-pi-ai`，与手编辑等同：
+输出中应包含：
 
 ```yaml
-- id: llm-pi-ai
-  name: '@deepseek-ai/dsh-llm-pi-ai'
-  config:
-    providers:
-      numes-free:
-        ...
+- insert:
+    after: llm
+  plugin:
+    name: numes-deepseek-harness/plugin
 ```
 
-如果没有输出，请重复 `dsh plugin add` 以干净 profile 重试。
+> **从旧版静态 `llm-pi-ai` 中的 `numes-free` 迁移？** 如果你的 `cordis.patch.yml` 里已手动写了静态 `providers.numes-free`，动态插件会检测到同名并提供日志提示后自动跳过以免冲突。删掉该静态块（并视需要把 `agent-default-model.config.model` 改为 `numes-free-auto`）即可启用实时刷新。
 
-> **⚠️ Override 语义提示：** DSH 加载器的 patch 规则，`id: llm-pi-ai` + `config:` 会**整段替换**该插件的 `config`，不做深层合并。对于全新默认 profile 这是预期的（不会替换任何东西）。**如果你已经在该 profile 手改过其他 provider**（其他自定义 `providers.xxx`），bundle先会替换整个块。使用下方的 merge 辅助工具来保留它们。
+**Merge 辅助工具（手工通过 YAML 配置 `llm-pi-ai` 时保留现有 provider）：**
 
-**Merge 辅助工具（保留现有 provider）：**
-
-若该 profile 上已有自定义 provider，生成一个 `--patch` overlay 来保留它们并追加 `numes-free`：
+若你不装 bundle，而是手工套用 `configs/numes-failover.patch.yml` 且该 profile 上已有自定义 `llm-pi-ai` provider，可生成一个 `--patch` overlay 来保留它们并追加 `numes-free`：
 
 ```sh
 node tools/merge-providers.mjs --profile <你的-profile> > numes-merge.yml
 dsh --profile <你的-profile> --patch numes-merge.yml web
 ```
 
-该 overlay 落在 user patch layer（位于 bundle 之上），后续 bundle 更新不会覆盖你的自定义 provider。工具通过 `dsh --dump-config` 读取当前组合视图，并重新输出追加 `numes-free` 后的完整 `providers`。
+该 overlay 落在 user patch layer，能完整保留你的自定义 provider。下方的手动 GUI 指南也不会擅自修改配置。
 
 本指南验证过：2026 年 11 月 17 日于 DSH Desktop 0.2.2-rc.3、Windows、Numes 美金密钥。2026 年 11 月 18 日再次复查：DSH rc.4/rc.5 仅调整服务端搜索与错误修复，本文档所述模型配置流程及密钥处理方式未变化。下方说明手动 GUI 配置路径（不会自行改动你的 profile）；本仓库也支持一键作为 DSH bundle 安装（`dsh plugin add ...`）。本项目独立于两项服务。
 

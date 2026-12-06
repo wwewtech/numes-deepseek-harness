@@ -14,6 +14,13 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { extractProvidersFromDump, renderProviders } from '../tools/merge-providers.mjs';
+import {
+  buildCatalogEntries,
+  repairToolPairing,
+  toOpenAiMessages,
+  sseToStreamChunks,
+  apply as applyDshPlugin,
+} from '../tools/dsh-plugin.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const proxyPath = path.join(repo, 'tools', 'numes-free-failover.mjs');
@@ -524,5 +531,300 @@ describe('tools/merge-providers.mjs YAML overlay preservation', () => {
       encoding: 'utf8',
     });
     assert.match(out, /Usage: node tools\/merge-providers\.mjs/);
+  });
+});
+
+describe('tools/dsh-plugin.mjs dynamic DSH plugin', () => {
+  test('buildCatalogEntries filters :free, deduplicates, and computes dynamic $0 badges', () => {
+    const empty = buildCatalogEntries([]);
+    assert.equal(empty.length, 1);
+    assert.equal(empty[0].id, 'numes-free-auto');
+    assert.equal(empty[0].badge.text.en, '$0 · auto');
+    assert.equal(empty[0].badge.tone, 'warning');
+    assert.equal(empty[0].contextWindow, 1048576);
+
+    const populated = buildCatalogEntries([
+      { id: 'amazon/ergo-1.0:free', name: 'Ergo 1.0', context_window: 2000000, max_tokens: 32768 },
+      { id: 'openai/gpt-5:paid', name: 'Paid Model', context_window: 128000 },
+      { id: 'amazon/ergo-1.0:free', name: 'Duplicate Ergo' },
+      { id: 'deepseek/deepseek-v4.1-flash:free' },
+    ]);
+    assert.equal(populated.length, 3);
+    assert.equal(populated[0].id, 'numes-free-auto');
+    assert.equal(populated[0].badge.text.en, '$0 · 2 live');
+    assert.equal(populated[0].badge.tone, 'success');
+    assert.equal(populated[0].contextWindow, 2000000);
+    assert.equal(populated[1].id, 'amazon/ergo-1.0:free');
+    assert.equal(populated[1].name, 'Numes free — Ergo 1.0');
+    assert.equal(populated[1].badge.text.en, '$0');
+    assert.equal(populated[2].name, 'Numes free — deepseek/deepseek-v4.1-flash:free');
+    assert.equal(populated[2].contextWindow, 1048576);
+  });
+
+  test('repairToolPairing & toOpenAiMessages drop orphaned tool calls/results and preserve valid turns', () => {
+    const messages = [
+      { role: 'user', content: 'Run check' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Checking...' },
+          { type: 'tool-call', id: 'call_ok', name: 'read', arguments: { path: 'a.txt' } },
+          { type: 'tool-call', id: 'call_orphan', name: 'bash', arguments: { cmd: 'ls' } },
+        ],
+      },
+      { role: 'tool', toolCallId: 'call_ok', content: [{ type: 'text', text: 'file contents' }] },
+      { role: 'tool', toolCallId: 'call_ghost', content: 'should be dropped' },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool-result', toolCallId: 'call_orphan2', content: 'also dropped' },
+          { type: 'text', text: 'Continue' },
+        ],
+      },
+    ];
+
+    const repaired = repairToolPairing(messages);
+    assert.equal(repaired.filter(m => m.role === 'tool').length, 1);
+
+    const openAi = toOpenAiMessages({ system: 'Be concise.', messages });
+    assert.equal(openAi[0].role, 'system');
+    assert.equal(openAi[0].content, 'Be concise.');
+    assert.equal(openAi[1].role, 'user');
+    const assistant = openAi.find(m => m.role === 'assistant');
+    assert.equal(assistant.content, 'Checking...');
+    assert.equal(assistant.tool_calls.length, 1);
+    assert.equal(assistant.tool_calls[0].id, 'call_ok');
+    assert.equal(assistant.tool_calls[0].function.name, 'read');
+    assert.equal(assistant.tool_calls[0].function.arguments, '{"path":"a.txt"}');
+    const toolMsg = openAi.find(m => m.role === 'tool');
+    assert.equal(toolMsg.tool_call_id, 'call_ok');
+    assert.equal(toolMsg.content, 'file contents');
+    assert.equal(openAi[openAi.length - 1].role, 'user');
+    assert.equal(openAi[openAi.length - 1].content, 'Continue');
+  });
+
+  test('sseToStreamChunks parses reasoning, text, split tool_calls, usage, and finish reasons', async () => {
+    const encoder = new TextEncoder();
+    const frames = [
+      'data: {"choices":[{"delta":{"reasoning_content":"Think "}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"Answer"}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_9","function":{"name":"lookup","arguments":"{\\"q\\":"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"ok\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      'data: {"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":2}}}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const f of frames) controller.enqueue(encoder.encode(f));
+        controller.close();
+      },
+    });
+    const res = new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    const chunks = [];
+    for await (const c of sseToStreamChunks(res)) chunks.push(c);
+
+    assert.deepEqual(
+      chunks.map(c => c.type),
+      [
+        'block-start',
+        'reasoning-delta',
+        'block-end',
+        'block-start',
+        'text-delta',
+        'block-end',
+        'block-start',
+        'tool-call-delta',
+        'tool-call-delta',
+        'block-end',
+        'usage',
+        'finish',
+      ]
+    );
+    const toolEnd = chunks.find(c => c.type === 'block-end' && c.block.type === 'tool-call');
+    assert.equal(toolEnd.block.id, 'call_9');
+    assert.equal(toolEnd.block.name, 'lookup');
+    assert.equal(toolEnd.block.arguments, '{"q":"ok"}');
+    const usage = chunks.find(c => c.type === 'usage');
+    assert.equal(usage.usage.reasoningTokens, 2);
+    assert.equal(usage.usage.cacheReadTokens, 4);
+    assert.deepEqual(chunks[chunks.length - 1], { type: 'finish', reason: { kind: 'tool-calls' } });
+
+    const truncStream = new ReadableStream({
+      start(c) {
+        c.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"cut"},"finish_reason":"length"}]}\n\n'));
+        c.close();
+      },
+    });
+    const truncChunks = [];
+    for await (const c of sseToStreamChunks(new Response(truncStream, { status: 200 }))) truncChunks.push(c);
+    assert.deepEqual(truncChunks[truncChunks.length - 1], { type: 'finish', reason: { kind: 'max-tokens' } });
+  });
+
+  test('apply attaches to external proxy, emits llm/models-updated on catalogue changes, and avoids duplicate emit', async () => {
+    let adapter = null;
+    const emitted = [];
+    let catalog = [
+      { id: 'vendor/a:free', name: 'Model A', context_window: 128000 },
+      { id: 'vendor/b:free', name: 'Model B', context_window: 256000 },
+    ];
+    let teardown = null;
+    const mockCtx = {
+      logger: { info() {}, warn() {} },
+      llm: {
+        listProviders: () => [],
+        registerAdapter(ids, a) {
+          assert.deepEqual(ids, ['numes-free']);
+          adapter = a;
+        },
+        registerModelDiscovery() {},
+      },
+      emit(event, ...args) { emitted.push([event, ...args]); },
+      effect(fn) { teardown = fn(); },
+    };
+
+    const handle = applyDshPlugin(mockCtx, {}, {
+      probeExternalProxy: async () => catalog,
+    });
+    try {
+      const models1 = await adapter.listModels('numes-free');
+      assert.equal(models1.length, 3);
+      assert.equal(models1[0].badge.text.en, '$0 · 2 live');
+      assert.equal(emitted.length, 1);
+      assert.deepEqual(emitted[0], ['llm/models-updated', 'numes-free']);
+
+      // Unchanged catalogue must not emit again
+      await handle.sync();
+      assert.equal(emitted.length, 1);
+
+      // Changed catalogue updates listModels() and re-emits llm/models-updated
+      catalog = [{ id: 'vendor/b:free', name: 'Model B', context_window: 256000 }];
+      await handle.sync();
+      const models2 = await adapter.listModels('numes-free');
+      assert.equal(models2.length, 2);
+      assert.equal(models2[0].badge.text.en, '$0 · 1 live');
+      assert.equal(models2[1].id, 'vendor/b:free');
+      assert.equal(emitted.length, 2);
+    } finally {
+      teardown?.();
+    }
+  });
+
+  test('apply falls back to embedded proxy when external absent, skips duplicate adapter, and streams HTTP responses', async () => {
+    const prevKey = process.env.NUMES_API_KEY;
+    const prevPort = process.env.NUMES_PROXY_PORT;
+    let embeddedClosed = false;
+    let teardown = null;
+    let adapter = null;
+
+    // 1. Embedded proxy fallback
+    process.env.NUMES_API_KEY = 'sk-test-embedded-dummy';
+    try {
+      const mockCtx = {
+        logger: { info() {}, warn() {} },
+        llm: {
+          listProviders: () => [],
+          registerAdapter(_ids, a) { adapter = a; },
+          registerModelDiscovery() {},
+        },
+        emit() {},
+        effect(fn) { teardown = fn(); },
+      };
+      applyDshPlugin(mockCtx, {}, {
+        probeExternalProxy: async () => null,
+        createProxy: () => ({
+          async start() {
+            return {
+              url: 'http://127.0.0.1:59999',
+              async discoverFreeModels() {},
+              listModelsPayload: () => [{ id: 'vendor/emb:free', name: 'Emb', context_window: 131072, max_tokens: 8192 }],
+              async close() { embeddedClosed = true; },
+            };
+          },
+        }),
+      });
+
+      const resolved = await adapter.resolveModel('numes-free', 'vendor/emb:free');
+      assert.equal(resolved.context.contextWindow, 131072);
+      assert.equal(resolved.defaultMaxTokens, 8192);
+      teardown?.();
+      await new Promise(r => setTimeout(r, 20));
+      assert.equal(embeddedClosed, true);
+    } finally {
+      if (prevKey === undefined) delete process.env.NUMES_API_KEY;
+      else process.env.NUMES_API_KEY = prevKey;
+    }
+
+    // 2. Duplicate adapter guard when static llm-pi-ai already registered numes-free
+    let registeredTwice = false;
+    let warned = false;
+    applyDshPlugin({
+      logger: { info() {}, warn() { warned = true; } },
+      llm: {
+        listProviders: () => [{ id: 'numes-free', name: 'Static' }],
+        registerAdapter() { registeredTwice = true; },
+      },
+    });
+    assert.equal(registeredTwice, false);
+    assert.equal(warned, true);
+
+    // 3. End-to-end streaming + 401 AUTH error mapping over local HTTP server
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'vendor/live:free', name: 'Live', context_window: 65536 }] }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions') {
+        let body = '';
+        req.on('data', d => { body += d; });
+        req.on('end', () => {
+          const parsed = JSON.parse(body);
+          if (parsed.model === 'fail-auth') {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'bad key' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.end('data: {"choices":[{"delta":{"content":"pong"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+        });
+      }
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    process.env.NUMES_PROXY_PORT = String(srv.address().port);
+    let streamAdapter = null;
+    let streamTeardown = null;
+    try {
+      applyDshPlugin({
+        logger: { info() {}, warn() {} },
+        llm: {
+          listProviders: () => [],
+          registerAdapter(_ids, a) { streamAdapter = a; },
+          registerModelDiscovery() {},
+        },
+        emit() {},
+        effect(fn) { streamTeardown = fn(); },
+      });
+
+      const call = await streamAdapter.prepareCall('numes-free', 'vendor/live:free');
+      const okChunks = [];
+      for await (const c of call.stream({ model: 'vendor/live:free', messages: [{ role: 'user', content: 'hi' }] })) {
+        okChunks.push(c);
+      }
+      assert.equal(okChunks.find(c => c.type === 'text-delta')?.text, 'pong');
+      assert.deepEqual(okChunks[okChunks.length - 1], { type: 'finish', reason: { kind: 'stop' } });
+
+      const errChunks = [];
+      for await (const c of call.stream({ model: 'fail-auth', messages: [{ role: 'user', content: 'hi' }] })) {
+        errChunks.push(c);
+      }
+      assert.equal(errChunks[0].type, 'finish');
+      assert.equal(errChunks[0].reason.kind, 'error');
+      assert.equal(errChunks[0].reason.failure.code, 'AUTH');
+    } finally {
+      streamTeardown?.();
+      if (prevPort === undefined) delete process.env.NUMES_PROXY_PORT;
+      else process.env.NUMES_PROXY_PORT = prevPort;
+      await new Promise(r => srv.close(r));
+    }
   });
 });

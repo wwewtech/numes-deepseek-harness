@@ -2,6 +2,21 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [1.5.0] — 2026-12-06
+
+### Added
+
+- **Native dynamic DSH plugin (`tools/dsh-plugin.mjs`, exported as `numes-deepseek-harness/plugin`)** — registers `numes-free` directly via `ctx.llm.registerAdapter(['numes-free'], ...)` (`inject = ['llm']`), working across DSH `0.2.2-rc.x` and `0.2.3+`.
+- **Live UI/UX model picker synchronization** — watches `/v1/models` and emits `llm/models-updated` on catalogue changes so `numes-free-auto` (`$0 · N live` badge) and every currently live `:free` model update live in DSH's composer picker and `/model` popup without restarting DSH.
+- **Standalone proxy attach + embedded auto-proxy fallback** — connects automatically to a running `127.0.0.1:8787` (`NUMES_PROXY_PORT`) daemon or starts an in-process embedded proxy via `createProxy({ port: 0, unref: true })` using `NUMES_API_KEY`, `$DSH_HOME/.credentials.yaml`, or DSH's `credentials` service (no placeholder API key needed).
+- **5 new tests (`tests/proxy.test.mjs`, now 31 total)** — covers `buildCatalogEntries` (`:free` filtering, deduplication, `$0 · N live` badges), `repairToolPairing` / `toOpenAiMessages`, `sseToStreamChunks` (reasoning, text, split tool calls, usage, finish reasons), and `apply()` lifecycle (external attach, `llm/models-updated` deduplication, embedded fallback, duplicate-adapter guard, and HTTP SSE + `401` `AUTH` mapping).
+
+### Changed
+
+- **Non-destructive DSH bundle (`cordis.patch.yml` & `package.json`)** — switched `cordis.patch.yml` from overriding `- id: llm-pi-ai` (which could wipe existing user providers) to `- insert: { after: llm } plugin: { name: "numes-deepseek-harness/plugin" }`, exported `./plugin` in `package.json`, and updated `tools/check-repo.mjs` to validate the new bundle layout.
+- **`tools/numes-free-failover.mjs` `createProxy()` refactor** — exported `createProxy()`, `assertFree`, and `resolveKey`; enriched `GET /v1/models` entries with `name`, `context_window`, and `max_tokens`; added `onDiscovery`, `unref`, `boundPort` reporting, and `closeAllConnections()`.
+- **Updated EN/RU/ZH docs & setup guides** — documented dynamic bundle installation, non-destructive `llm-pi-ai` coexistence, and migration from static `numes-free` entries.
+
 ## [1.4.2] — 2026-12-06
 
 ### Fixed

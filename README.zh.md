@@ -25,7 +25,7 @@
 > [Numes](https://numes.ai) 是一个兼容 OpenAI 的模型市场，部分报价为 **`$0`** — 通过 `author/model:free` 路由，**绝不会** 回退到付费端点。
 > [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) 是一个基于插件的编码代理框架。
 >
-> 本仓库将它们连接在一起：既支持一键安装为 **DSH bundle**，也可以**无需插件**仅填一次 `Custom model API` 表单，搭配一个永不放弃且零成本的本地代理。
+> 本仓库将它们连接在一起：既支持一键安装为**非破坏性 DSH bundle**（自动同步在线 `:free` 模型到 UI 选择器，并内置嵌入式代理兜底），也可以**无需插件**仅填一次 `Custom model API` 表单，搭配一个永不放弃且零成本的本地代理。
 
 ---
 
@@ -45,7 +45,7 @@
 
 ## 🚀 快速开始 (2 分钟)
 
-> 想用 DSH bundle 安装？执行：`dsh plugin --profile <profile> add github:wwewtech/numes-deepseek-harness` — 捆绑会把 `cordis.patch.yml` 应用到目标 profile 并注册 `numes-free` 提供方。下面的代理仍需运行。**注意**：DSH 加载器会整段替换匹配的 `llm-pi-ai` 行 `config`，已有自定义 provider 会被覆盖；可用 `node tools/merge-providers.mjs --profile <name> > numes-merge.yml` + `dsh --patch numes-merge.yml` 保留它们。验证：`dsh --profile <profile> --dump-config | grep -A 4 numes-free`。
+> 想用 DSH bundle 安装？执行：`dsh plugin --profile <profile> add github:wwewtech/numes-deepseek-harness` — 捆绑会通过 [`cordis.patch.yml`](cordis.patch.yml) 的 `- insert:` 挂载 [`tools/dsh-plugin.mjs`](tools/dsh-plugin.mjs)（`numes-free-plugin`），**不会覆盖或破坏你现有的 `llm-pi-ai` 配置**，也无需填写占位 API key。运行中已启动 `127.0.0.1:8787` 代理则直接复用；否则只要配置了 `NUMES_API_KEY`（或 `~/.dsh/.credentials.yaml`）就会自动拉起内置故障转移代理，并持续监听 `/v1/models`，在列表变化时发送 `llm/models-updated` 实时刷新选择器（带 `$0 · N live` 标签）。验证：`dsh --profile <profile> --dump-config` 中可见 `numes-deepseek-harness/plugin`。
 
 **1.** 在 [numes.ai/dashboard/keys](https://numes.ai/dashboard/keys) 创建 Numes **推理密钥**（货币永久；免费请求需要验证邮箱）。
 
@@ -191,8 +191,8 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - 未提交 Numes 密钥（或 GitHub token）；
 - 每个配置仅列出 `:free` Numes id；
 - 源码仍包含 guard、`max_price`、backoff、`Retry-After`、discovery、fatal-abort 代码；
-- `package.json` 声明了 `dsh.bundle.patch`、`.dsh-plugin/manifest.json` 指向真实的 `cordis.patch.yml` 且版本一致；
-- **26 个集成测试**（`tests/proxy.test.mjs`）覆盖防护（含 JSON 请求体中的 `author/model`）、`/health`、`/status`、`/v1/models`、链路覆盖、404/400、`GET /ping`（含 `suggestedChain` 排序、截断、参数限幅与日志脱敏）、基于本地 mock 上游的 SSE 流式传输（`stream: true`）、流中断处理、故障转移与 `lastGood` 粘性、`Retry-After` 重试、401 致命中止、413 请求体上限、`MAX_WAIT_MS` 以及 `tools/merge-providers.mjs` 的 YAML 缩进保留。
+- **根 `package.json`** 导出 `./plugin`（`tools/dsh-plugin.mjs`），`cordis.patch.yml` 非破坏性地挂载 `numes-deepseek-harness/plugin`（不覆盖 `llm-pi-ai`），且 `.dsh-plugin/manifest.json` 指向真实的入口文件且版本一致；
+- **31 个集成测试**（`tests/proxy.test.mjs`）覆盖防护（含 JSON 请求体中的 `author/model`）、`/health`、`/status`、`/v1/models`、链路覆盖、404/400、`GET /ping`（含 `suggestedChain` 排序、截断、参数限幅与日志脱敏）、基于本地 mock 上游的 SSE 流式传输（`stream: true`）、流中断处理、故障转移与 `lastGood` 粘性、`Retry-After` 重试、401 致命中止、413 请求体上限、`MAX_WAIT_MS`、`tools/merge-providers.mjs` 的 YAML 缩进保留，以及 `tools/dsh-plugin.mjs` 动态目录刷新（`$0 · N live` 标签、`llm/models-updated` 事件、工具调用修复、SSE 分块解析与嵌入式代理生命周期）。
 
 本地运行相同检查：
 

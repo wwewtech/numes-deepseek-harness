@@ -18,6 +18,7 @@
   "license": "MIT",
   "files": [
     "tools/numes-free-failover.mjs",
+    "tools/dsh-plugin.mjs",
     "cordis.patch.yml",
     "LICENSE",
     "assets/logo.svg",
@@ -26,6 +27,9 @@
   "exports": {
     ".": {
       "default": "./tools/numes-free-failover.mjs"
+    },
+    "./plugin": {
+      "default": "./tools/dsh-plugin.mjs"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
@@ -54,5 +58,5 @@
     "dsh": ">=0.2.0"
   },
   "icon": "assets/logo.svg",
-  "version": "1.4.2"
+  "version": "1.5.0"
 }

@@ -53,7 +53,9 @@ Leave it running in its own terminal window. Stop with `Ctrl+C`.
 
 ## Connect DSH to it
 
-Add a second provider that points at the proxy instead of at Numes. See [`../configs/numes-failover.patch.yml`](../configs/numes-failover.patch.yml), or in the GUI use **Settings → Models → Add model provider → Custom model API**:
+**Easiest (dynamic UI updates, no placeholder key):** install the repo as a DSH bundle (`dsh plugin --profile desktop add github:wwewtech/numes-deepseek-harness`). Its plugin ([`tools/dsh-plugin.mjs`](dsh-plugin.mjs)) automatically attaches to this proxy on `127.0.0.1:8787` when running — or starts an embedded failover proxy in-process if not — and refreshes DSH's model picker live via `llm/models-updated`.
+
+**Or connect manually via `llm-pi-ai`:** add a second provider that points at the proxy instead of at Numes. See [`../configs/numes-failover.patch.yml`](../configs/numes-failover.patch.yml), or in the GUI use **Settings → Models → Add model provider → Custom model API**:
 
 | Field | Value |
 | --- | --- |
