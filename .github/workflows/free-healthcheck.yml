@@ -110,7 +110,7 @@ jobs:
 
       - name: Save evidence artifact
         if: steps.cfg.outputs.verify == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: healthcheck-evidence-${{ github.run_number }}
           path: |
