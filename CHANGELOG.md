@@ -2,6 +2,25 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [1.6.0] — 2026-12-08
+
+### Added
+
+- **Settings tab in the DSH Web UI (`client.js`, `exports["./client"]`)** — a proper `settings.section` contribution titled **Numes Free** with live proxy status, model inventory, stats, routing details, Pin controls, one-click copy buttons, and a 5 s auto-refresh. Uses the host theme tokens and `dsh.client.inject` only; no duplicated React or iframe.
+- **New package root entry (`index.mjs`)** — re-exports the Cordis plugin (`apply`, `name`, `inject`) and proxy helpers (`createProxy`, `assertFree`, `resolveKey`) from the bare package specifier. Required because DSH's client-modules resolves `dsh.client` through `exactPackageSpecifier()`, which rejects subpath rows such as `numes-deepseek-harness/plugin`.
+- **CORS headers on the proxy** — loopback browser clients (the Settings tab, dashboards) can now call `/health`, `/status`, `/v1/models`, and `/v1/chat/completions` directly. Preflight `OPTIONS` requests return `204`; `Access-Control-Allow-Origin` reflects the caller's origin.
+- **Real screenshot** of the new Settings tab in `docs/assets/dsh-settings-numes-tab.png`.
+
+### Changed
+
+- **`cordis.patch.yml` row now uses the bare package name** (`name: "numes-deepseek-harness"` instead of `numes-deepseek-harness/plugin`) so `dsh.client` is discovered and the browser bundle is served under `/plugins`. The row remains a non-destructive `insert:` and never touches `llm-pi-ai`.
+- **`package.json` exports** — `.` now points to `./index.mjs`; `./proxy` points to `./tools/numes-free-failover.mjs`; `./plugin` is preserved as an explicit alias; `./client` added; `files` includes `index.mjs` and `client.js`.
+- **CI validates the client bundle** — `tools/check-repo.mjs` now checks `client.js`, the `dsh.client` declaration, locale metadata, the bare package row, and the new root entry.
+
+### Fixed
+
+- Settings tab no longer fails to load: client bundle was absent from `__DSH_BOOT__` because the Loader row used a subpath specifier.
+
 ## [1.5.0] — 2026-12-06
 
 ### Added

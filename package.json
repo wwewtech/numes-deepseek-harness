@@ -17,20 +17,27 @@
   "description": "Zero-dependency local proxy wiring Numes's $0 :free model pool into DSH as an OpenAI-compatible provider, with never-give-up retries, Retry-After-aware backoff, and auto-discovery.",
   "license": "MIT",
   "files": [
+    "index.mjs",
     "tools/numes-free-failover.mjs",
     "tools/dsh-plugin.mjs",
+    "client.js",
     "cordis.patch.yml",
+    "docs",
     "LICENSE",
     "assets/logo.svg",
     "locale"
   ],
   "exports": {
     ".": {
-      "default": "./tools/numes-free-failover.mjs"
+      "default": "./index.mjs"
     },
     "./plugin": {
       "default": "./tools/dsh-plugin.mjs"
     },
+    "./proxy": {
+      "default": "./tools/numes-free-failover.mjs"
+    },
+    "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
@@ -41,10 +48,17 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    },
     "displayName": "Numes Free Models Proxy",
     "category": "extension"
   },
-  "main": "tools/numes-free-failover.mjs",
+  "main": "index.mjs",
   "name": "numes-deepseek-harness",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
@@ -58,5 +72,5 @@
     "dsh": ">=0.2.0"
   },
   "icon": "assets/logo.svg",
-  "version": "1.5.0"
+  "version": "1.6.0"
 }

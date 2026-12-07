@@ -101,6 +101,25 @@ catalogue discovery: every 300s from GET /models
                      Numes API ──▶ free providers ──▶ $0
 ```
 
+## ⚙️ Settings tab in the DSH Web UI
+
+![DSH Settings → Numes Free](docs/assets/dsh-settings-numes-tab.png)
+
+The bundle ships a **client plugin** (`client.js`, declared through `dsh.client` and exported as `./client`) that adds a first-class **Numes Free** section to DSH's Settings panel, next to Account / General / Models:
+
+| Panel block | What it shows |
+|---|---|
+| Header | Online/offline badge driven by the proxy's `/status` |
+| Stats | Models discovered, successes, failovers, retries |
+| Routing | Upstream, listen address, active guard, discovery time, last good model, retry backoff ladder |
+| Free models | Every live `:free` id with a **Pin** button that forces the proxy's sticky model |
+| Actions | Refresh, copy install command, copy proxy command, copy base URL |
+| Meta | Last check time, auto-refresh cadence, zero-cost guarantee, error detail when the proxy is down |
+
+It refreshes every 5 seconds and reads the proxy directly from the page — which is why the proxy now sends CORS headers for loopback clients. When the proxy is not running the panel still renders and shows an explicit offline state with the command needed to start it.
+
+> The Loader row uses the **bare package specifier** (`name: "numes-deepseek-harness"`) deliberately: DSH's client-modules resolves `dsh.client` through `exactPackageSpecifier()`, which rejects subpath rows, so a `numes-deepseek-harness/plugin` row would never be scanned and the tab would silently not appear. Because the row is also the Host plugin row, the package root (`index.mjs`) re-exports `apply`, `name`, and `inject`.
+
 ## 🎛️ Tuning
 
 | Variable | Default | Meaning |
@@ -153,16 +172,16 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   <tr>
     <td align="center"><strong>Terminal</strong></td>
     <td align="center"><strong>DSH model picker (real screenshot)</strong></td>
-    <td align="center"><strong>Retry flow</strong></td>
+    <td align="center"><strong>Settings tab (real screenshot)</strong></td>
   </tr>
   <tr>
     <td><img src="docs/assets/terminal.png" width="280" alt="Proxy terminal output: startup, /status JSON, cost guard"/></td>
     <td><img src="docs/assets/dsh-model-picker.png" width="280" alt="DSH model picker showing Numes free (auto-failover) selected"/></td>
-    <td><img src="docs/assets/flow.png" width="280" alt="Request lifecycle: guard → max_price → Numes → stream or retry"/></td>
+    <td><img src="docs/assets/dsh-settings-numes-tab.png" width="280" alt="DSH Settings → Numes Free tab with live proxy status, models, and Pin controls"/></td>
   </tr>
 </table>
 
-<sub>🛡️ `dsh-model-picker.png` and `dsh-model-list.png` are **real screenshots** from DSH Desktop 0.2.2-rc.3 showing the bundle-installed provider. `terminal.png` and `flow.png` are illustrative mockups. SVG originals in [`docs/assets/`](docs/assets/).</sub>
+<sub>🛡️ `dsh-model-picker.png`, `dsh-model-list.png`, and `dsh-settings-numes-tab.png` are **real screenshots** from DSH Desktop 0.2.2-rc.5 showing the bundle-installed provider and the new **Settings → Numes Free** tab. `terminal.png` and `flow.png` are illustrative mockups. SVG originals in [`docs/assets/`](docs/assets/).</sub>
 
 ---
 
@@ -180,7 +199,8 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 | 📋 Changelog | [CHANGELOG.md](CHANGELOG.md) — what changed in each version |
 | 🛡️ Security & contributing | [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) |
 | 🧪 **Examples** | [`examples/`](examples/) — curl, Python, PowerShell, Node, tool-calls |
-| 📸 **Real screenshots** | [`dsh-model-picker.png`](docs/assets/dsh-model-picker.png) · [`dsh-model-list.png`](docs/assets/dsh-model-list.png) |
+| 📸 **Real screenshots** | [`dsh-model-picker.png`](docs/assets/dsh-model-picker.png) · [`dsh-model-list.png`](docs/assets/dsh-model-list.png) · [`dsh-settings-numes-tab.png`](docs/assets/dsh-settings-numes-tab.png) |
+| ⚙️ **Settings tab** | [Settings → **Numes Free**](#-settings-tab-in-the-dsh-web-ui) — live status, models, Pin, copy actions |
 
 ## ✅ What CI checks
 

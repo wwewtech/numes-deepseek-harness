@@ -487,6 +487,24 @@ const server = http.createServer(async (req, res) => {
     }
   });
 
+  // CORS: the DSH Settings tab (and any other browser client on loopback)
+  // calls /health, /status and /v1/models straight from the page. The proxy
+  // binds 127.0.0.1 only, so a permissive loopback origin is safe here and
+  // avoids a preflight failure that would otherwise show "Failed to fetch".
+  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Numes-Force-Model, X-Numes-Chain, X-Numes-Max-Rounds',
+  );
+  res.setHeader('Access-Control-Max-Age', '600');
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
   try {
     const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${boundPort}`}`);
     const routePath = url.pathname;

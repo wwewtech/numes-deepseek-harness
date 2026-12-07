@@ -1,7 +1,12 @@
 # DSH bundle patch for github:wwewtech/numes-deepseek-harness
 # Non-destructive: inserts the dynamic Numes plugin row without overwriting
 # existing `llm-pi-ai` providers.
+#
+# The row names the BARE package specifier on purpose: DSH's client-modules
+# resolves `dsh.client` through `exactPackageSpecifier()`, which rejects
+# subpaths, so a `numes-deepseek-harness/plugin` row would never be scanned for
+# its `./client` bundle and the Settings tab would not appear.
 - insert:
     - id: numes-free-plugin
-      name: "numes-deepseek-harness/plugin"
+      name: "numes-deepseek-harness"
       config: {}

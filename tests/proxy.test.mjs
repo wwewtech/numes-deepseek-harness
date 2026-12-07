@@ -119,6 +119,40 @@ test('unknown route returns 404', async () => {
   assert.equal(res.status, 404);
 });
 
+test('CORS: /status is readable from a browser origin', async () => {
+  const res = await fetch(`${BASE}/status`, {
+    headers: { Origin: 'http://127.0.0.1:3080' },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('access-control-allow-origin'), 'http://127.0.0.1:3080');
+  assert.match(res.headers.get('vary') || '', /origin/i);
+  assert.match(res.headers.get('access-control-allow-methods') || '', /GET/);
+  const allowHeaders = (res.headers.get('access-control-allow-headers') || '').toLowerCase();
+  assert.match(allowHeaders, /x-numes-force-model/);
+});
+
+test('CORS: preflight OPTIONS returns 204 with the allowed headers', async () => {
+  const res = await fetch(`${BASE}/v1/chat/completions`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'http://127.0.0.1:3080',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type,x-numes-chain',
+    },
+  });
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get('access-control-allow-origin'), 'http://127.0.0.1:3080');
+  assert.equal(res.headers.get('access-control-max-age'), '600');
+});
+
+test('CORS: /health and /v1/models carry the header too', async () => {
+  for (const path of ['/health', '/v1/models']) {
+    const res = await fetch(`${BASE}${path}`, { headers: { Origin: 'http://localhost:3080' } });
+    assert.equal(res.status, 200, `${path} status`);
+    assert.ok(res.headers.get('access-control-allow-origin'), `${path} missing ACAO`);
+  }
+});
+
 test('invalid JSON body returns 400 before upstream call', async () => {
   const res = await fetch(`${BASE}/v1/chat/completions`, {
     method: 'POST',
