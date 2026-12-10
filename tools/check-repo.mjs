@@ -166,6 +166,7 @@ console.log('6. Community files');
 for (const file of [
   'CODE_OF_CONDUCT.md',
   '.github/pull_request_template.md',
+  '.github/CODEOWNERS',
   '.github/ISSUE_TEMPLATE/bug_report.yml',
   '.github/ISSUE_TEMPLATE/feature_request.yml',
   '.github/ISSUE_TEMPLATE/config.yml',
@@ -173,6 +174,7 @@ for (const file of [
   if (!fs.existsSync(path.join(root, file))) problems.push(`missing community file: ${file}`);
   else note(`${file} present`);
 }
+
 // Personal working drafts must not be public; .gitignore is the guard.
 const ignorePath = path.join(root, '.gitignore');
 const ignoreText = fs.existsSync(ignorePath) ? fs.readFileSync(ignorePath, 'utf8') : '';
