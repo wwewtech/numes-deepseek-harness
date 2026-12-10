@@ -2,7 +2,7 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [1.6.1] — 2026-12-10
 
 ### Security
 
@@ -12,6 +12,10 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 - **Release artifacts** — a tag-triggered `release.yml` now attaches a `numes-deepseek-harness-<tag>.tar.gz` plus `SHA256SUMS` to the GitHub release. Every previous release had zero assets.
 - **CI matrix** — the workflow now runs on Node 18, 20 and 22, matching `engines.node >=18` instead of only testing the middle of the range.
+
+### Fixed
+
+- Integration test count in `README.md` and `README.zh.md` said 31 while the suite had grown to 44.
 
 ## [1.6.0] — 2026-12-08
 
