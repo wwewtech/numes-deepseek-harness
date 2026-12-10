@@ -355,7 +355,7 @@ window.__ModuleLoader__.load({
           name: 'settings.section',
           id: 'numes-free',
           order: 40,
-          label: 'Numes Free',
+          label: 'Free Model Pools',
         }, NumesSettings));
       },
     };
