@@ -37,7 +37,7 @@
 | 🔁 **Never-give-up retries** | `503` on all free models? Wait `5s → 10s → 15s → 30s → 1m → 2m → 5m → 5m…` and walk the chain again. Exhausted free pools recover without you touching anything. |
 | 🤖 **Auto-discovery** | The free-model list refreshes from `GET /models` every 5 minutes. A removed offer drops out of routing; a newly-free model joins automatically. |
 | ⏱️ **`Retry-After` aware** | Numes says "wait 2s" on `429`/`503`? The proxy reads the hint and never waits *less* than the platform asked. |
-| 🔁 **`429` stays on the same model** | A `429` means the model exists but its free capacity is busy. Instead of hopping to the next model and burning another free offer, the proxy retries **the same one** ten times by default (`1s→2s→3s→5s→8s→13s→20s→30s→45s→60s`). |
+| ⏳ **`429` stays on the same model** | A `429` means the model exists but its free capacity is busy. Instead of hopping to the next model and burning another free offer, the proxy retries **the same one** ten times by default (`1s→2s→3s→5s→8s→13s→20s→30s→45s→60s`). |
 | 🚫 **Smart abort** | `401`/`402`/`403` (dead key, no funds) stop the rounds immediately — retrying a rejected key is pointless noise. |
 | 🔒 **Paid-model guard** | Send `moonshotai/kimi-k3.1-pro` (paid) instead of `...:free`? Instant `400` before any traffic leaves your machine. |
 | 📊 **`/status` dashboard** | One request shows the guard, the live chain, the retry state, and every counter. |

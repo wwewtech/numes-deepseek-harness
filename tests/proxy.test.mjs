@@ -39,6 +39,11 @@ before(async () => {
       NUMES_PROXY_PORT: String(PORT),
       NUMES_PROXY_DISCOVERY_MS: '0',
       NUMES_CHAIN: 'test/model-a:free,test/model-b:free',
+      // The suite runs on a machine that may hold a real OpenRouter key in
+      // ~/.dsh/.credentials.yaml. These tests describe single-pool behaviour,
+      // so the second pool is switched off explicitly rather than left to
+      // whatever this machine happens to have stored.
+      NUMES_OPENROUTER_DISABLED: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -366,6 +371,7 @@ describe('mock upstream end-to-end proxy behaviour', () => {
         NUMES_PROXY_MAX_WAIT_MS: '450',
         NUMES_PROXY_MAX_BODY_BYTES: '1024',
         NUMES_PROXY_PING_MAX_MODELS: '2',
+        NUMES_OPENROUTER_DISABLED: '1',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -638,14 +644,15 @@ describe('tools/dsh-plugin.mjs dynamic DSH plugin', () => {
     assert.equal(empty[0].contextWindow, 1048576);
 
     const populated = buildCatalogEntries([
-      { id: 'amazon/ergo-1.0:free', name: 'Ergo 1.0', context_window: 2000000, max_tokens: 32768 },
+      { id: 'amazon/ergo-1.0:free', name: 'Ergo 1.0', context_window: 2000000, max_tokens: 32768, pool: 'numes' },
       { id: 'openai/gpt-5:paid', name: 'Paid Model', context_window: 128000 },
       { id: 'amazon/ergo-1.0:free', name: 'Duplicate Ergo' },
-      { id: 'deepseek/deepseek-v4.1-flash:free' },
+      { id: 'deepseek/deepseek-v4.1-flash:free', pool: 'numes' },
+      { id: 'meta/muse-ember-1.1:free', name: 'Meta: Muse Ember 1.1 (free)', pool: 'openrouter' },
     ]);
-    assert.equal(populated.length, 3);
+    assert.equal(populated.length, 4);
     assert.equal(populated[0].id, 'numes-free-auto');
-    assert.equal(populated[0].badge.text.en, '$0 · 2 live');
+    assert.equal(populated[0].badge.text.en, '$0 · 3 live');
     assert.equal(populated[0].badge.tone, 'success');
     assert.equal(populated[0].contextWindow, 2000000);
     assert.equal(populated[1].id, 'amazon/ergo-1.0:free');
@@ -653,6 +660,11 @@ describe('tools/dsh-plugin.mjs dynamic DSH plugin', () => {
     assert.equal(populated[1].badge.text.en, '$0');
     assert.equal(populated[2].name, 'Numes free — deepseek/deepseek-v4.1-flash:free');
     assert.equal(populated[2].contextWindow, 1048576);
+    // A cross-pool row keeps its pool so the picker can say which catalogue served it.
+    assert.equal(populated[3].id, 'meta/muse-ember-1.1:free');
+    assert.equal(populated[3].pool, 'openrouter');
+    assert.equal(populated[3].name, 'OpenRouter free — Meta: Muse Ember 1.1 (free)');
+    assert.match(populated[0].description, /Numes \+ OpenRouter/);
   });
 
   test('repairToolPairing & toOpenAiMessages drop orphaned tool calls/results and preserve valid turns', () => {
@@ -920,5 +932,195 @@ describe('tools/dsh-plugin.mjs dynamic DSH plugin', () => {
       else process.env.NUMES_PROXY_PORT = prevPort;
       await new Promise(r => srv.close(r));
     }
+  });
+});
+
+describe('second free pool (OpenRouter) shares the guard, ping and retry engine', () => {
+  const OR_PROXY_PORT = 18796;
+  const OR_PROXY_BASE = `http://${HOST}:${OR_PROXY_PORT}`;
+  let orUpstream;
+  let numesUpstream;
+  let orProxy;
+  let orBodies = [];
+
+  before(async () => {
+    // The Numes side of this suite is a mock that is simply down (503): the
+    // point is the walk across the pool boundary, not Numes itself.
+    numesUpstream = http.createServer((req, res) => {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'no provider' } }));
+    });
+    await new Promise(resolve => numesUpstream.listen(0, HOST, resolve));
+    const numesPort = numesUpstream.address().port;
+    orUpstream = http.createServer(async (req, res) => {
+      if (req.method === 'GET' && req.url === '/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [
+            { id: 'meta/muse-ember-1.1:free', name: 'Meta: Muse Ember 1.1 (free)', context_length: 1048576, top_provider: { max_completion_tokens: 524288 } },
+            { id: 'meta/muse-ember', name: 'Meta: Muse Ember' },
+          ],
+        }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/chat/completions') {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        orBodies.push(body);
+        if (body.model !== 'meta/muse-ember-1.1:free') {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'no endpoints' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ model: body.model, choices: [{ message: { content: 'EMBERS' } }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise(resolve => orUpstream.listen(0, HOST, resolve));
+    const upstreamPort = orUpstream.address().port;
+
+    orProxy = spawn(process.execPath, [proxyPath], {
+      env: {
+        ...process.env,
+        NUMES_API_KEY: 'sk-test-dummy-not-a-real-key',
+        NUMES_PROXY_PORT: String(OR_PROXY_PORT),
+        NUMES_UPSTREAM: `http://${HOST}:${numesPort}`,
+        NUMES_PROXY_DISCOVERY_MS: '0',
+        NUMES_CHAIN: 'test/only-numes:free',
+        // The real key would drive real traffic: a dummy one is enough, and the
+        // upstream is the mock above rather than openrouter.ai.
+        NUMES_OPENROUTER_KEY: 'sk-or-test-dummy-not-a-real-key',
+        NUMES_OPENROUTER_UPSTREAM: `http://${HOST}:${upstreamPort}`,
+        NUMES_OPENROUTER_CHAIN: 'meta/muse-ember-1.1:free',
+        NUMES_PROXY_MAX_WAIT_MS: '400',
+        NUMES_PROXY_BACKOFF_MS: '50,50',
+        NUMES_PROXY_MIN_BACKOFF_MS: '20',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const start = Date.now();
+    let ready = false;
+    while (Date.now() - start < 6000) {
+      try {
+        const r = await fetch(`${OR_PROXY_BASE}/status`);
+        if (r.ok) {
+          const j = await r.json();
+          if (j.free.pools?.length === 2) { ready = true; break; }
+        }
+      } catch {}
+      await new Promise(r => setTimeout(r, 100));
+    }
+    assert.ok(ready, 'two-pool proxy did not report both pools in time');
+  });
+
+  after(() => {
+    try { orProxy?.kill('SIGTERM'); } catch {}
+    try { orUpstream?.close(); } catch {}
+    try { numesUpstream?.close(); } catch {}
+  });
+
+  test('/status and /v1/models name both pools and their models', async () => {
+    const status = await (await fetch(`${OR_PROXY_BASE}/status`)).json();
+    assert.deepEqual(status.free.pools.map(p => p.id), ['numes', 'openrouter']);
+    assert.deepEqual(status.free.pools[1].models, ['meta/muse-ember-1.1:free']);
+    assert.equal(status.free.pools[1].reasoningEffort, 'medium');
+
+    const models = await (await fetch(`${OR_PROXY_BASE}/v1/models`)).json();
+    const byPool = Object.fromEntries(models.data.map(m => [m.id, m.pool]));
+    assert.equal(byPool['test/only-numes:free'], 'numes');
+    assert.equal(byPool['meta/muse-ember-1.1:free'], 'openrouter');
+  });
+
+  test('a chat pinned to the OpenRouter model reaches that pool with the same free guard', async () => {
+    orBodies = [];
+    const res = await fetch(`${OR_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'meta/muse-ember-1.1:free',
+        provider: { sort: 'price' },
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-numes-free-pool'), 'openrouter');
+    assert.equal(res.headers.get('x-numes-free-model'), 'meta/muse-ember-1.1:free');
+    assert.equal(orBodies.length, 1);
+    // The zero price cap wins over the caller's own provider block, and the
+    // pool's reasoning default fills in the field the caller left unset.
+    assert.deepEqual(orBodies[0].provider, { sort: 'price', max_price: { prompt: 0, completion: 0 } });
+    assert.deepEqual(orBodies[0].reasoning, { effort: 'medium' });
+  });
+
+  test('an explicit reasoning block from the caller is never overwritten', async () => {
+    orBodies = [];
+    const res = await fetch(`${OR_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'meta/muse-ember-1.1:free',
+        reasoning: { effort: 'low' },
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(orBodies[0].reasoning, { effort: 'low' });
+  });
+
+  test('GET /ping probes both pools, tags every row with its pool, and can be narrowed', async () => {
+    const all = await (await fetch(`${OR_PROXY_BASE}/ping?discover=0`)).json();
+    assert.equal(all.total, 2);
+    assert.equal(all.pools.length, 2);
+    const or = all.results.find(r => r.model === 'meta/muse-ember-1.1:free');
+    assert.equal(or.pool, 'openrouter');
+    assert.equal(or.ok, true);
+
+    const narrowed = await (await fetch(`${OR_PROXY_BASE}/ping?pool=openrouter&discover=0`)).json();
+    assert.equal(narrowed.total, 1);
+    assert.deepEqual(narrowed.responded, ['meta/muse-ember-1.1:free']);
+
+    const unknown = await fetch(`${OR_PROXY_BASE}/ping?pool=nope&discover=0`);
+    assert.equal(unknown.status, 400);
+    const hint = await unknown.json();
+    assert.match(hint.hint, /numes, openrouter/);
+  });
+
+  test('failover crosses pools: a dead Numes chain falls through to the OpenRouter model', async () => {
+    // The default order is cross-pool, Numes first.
+    const health = await (await fetch(`${OR_PROXY_BASE}/health`)).json();
+    assert.deepEqual(health.chain, ['test/only-numes:free', 'meta/muse-ember-1.1:free']);
+    assert.deepEqual(health.pools.map(p => p.id), ['numes', 'openrouter']);
+
+    orBodies = [];
+    // Naming the dead Numes model first makes the order explicit rather than
+    // depending on which pool was last good in an earlier test.
+    const res = await fetch(`${OR_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Numes-Chain': 'test/only-numes:free,meta/muse-ember-1.1:free',
+      },
+      body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    // The engine walks past the pool boundary instead of giving up at it.
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-numes-free-pool'), 'openrouter');
+    assert.ok(Number(res.headers.get('x-numes-free-attempts')) >= 2);
+  });
+
+  test('a paid id is refused before any pool is contacted', async () => {
+    orBodies = [];
+    const res = await fetch(`${OR_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'meta/muse-ember', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(res.status, 400);
+    assert.equal(orBodies.length, 0);
   });
 });

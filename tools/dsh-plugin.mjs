@@ -21,7 +21,10 @@ export const name = 'numes-free-plugin';
 export const inject = ['llm'];
 
 const PROVIDER_ID = 'numes-free';
-const PROVIDER_NAME = 'Numes (free, auto-failover)';
+const PROVIDER_NAME = 'Free models (auto-failover)';
+
+/** Display names for the free pools the proxy can mount. */
+const POOL_LABELS = { numes: 'Numes', openrouter: 'OpenRouter' };
 
 // The proxy is a separate process: it can be restarting, still booting, or
 // briefly refusing connections. A single failed `fetch` used to surface as
@@ -180,7 +183,16 @@ function toOpenAiTools(tools) {
   }));
 }
 
-/** Build dynamic DSH catalog entries from proxy `/v1/models` payload. */
+/**
+ * Build dynamic DSH catalog entries from proxy `/v1/models` payload.
+ *
+ * The payload is cross-pool: a row may name `pool: 'numes'` or
+ * `pool: 'openrouter'`, and the display name says which catalogue served it
+ * so a picker full of `:free` ids stays readable. A row without a pool is
+ * treated as Numes, which is what an older proxy sends.
+ * @param {Array<object>} items - `/v1/models` rows.
+ * @returns {Array<object>} DSH catalog entries: the auto-failover row first.
+ */
 export function buildCatalogEntries(items = []) {
   const seen = new Set();
   const live = [];
@@ -190,22 +202,26 @@ export function buildCatalogEntries(items = []) {
     seen.add(id);
     const cw = Number(item.context_window);
     const mt = Number(item.max_tokens);
+    const pool = typeof item.pool === 'string' && item.pool.trim() ? item.pool.trim() : 'numes';
+    const poolLabel = POOL_LABELS[pool] ?? pool;
     live.push({
       id,
+      pool,
       name: typeof item.name === 'string' && item.name.trim()
-        ? `Numes free — ${item.name.trim()}`
-        : `Numes free — ${id}`,
+        ? `${poolLabel} free — ${item.name.trim()}`
+        : `${poolLabel} free — ${id}`,
       contextWindow: Number.isFinite(cw) && cw > 0 ? cw : 1048576,
       maxTokens: Number.isFinite(mt) && mt > 0 ? mt : 65536,
     });
   }
   const maxContext = live.reduce((m, x) => Math.max(m, x.contextWindow), 1048576);
+  const pools = [...new Set(live.map(m => m.pool))];
   const autoEntry = {
     id: 'numes-free-auto',
-    name: 'Numes free (auto-failover)',
+    name: 'Free models (auto-failover)',
     description: live.length
-      ? `Automatic failover across ${live.length} live :free models`
-      : 'Automatic failover across Numes :free models',
+      ? `Automatic failover across ${live.length} live :free models from ${pools.map(p => POOL_LABELS[p] ?? p).join(' + ')}`
+      : 'Automatic failover across free :free models',
     badge: {
       text: { en: live.length ? `$0 · ${live.length} live` : '$0 · auto' },
       tone: live.length ? 'success' : 'warning',
@@ -217,7 +233,7 @@ export function buildCatalogEntries(items = []) {
     autoEntry,
     ...live.map(m => ({
       ...m,
-      description: `Tries ${m.id} first with automatic :free failover`,
+      description: `Tries ${m.id} first (${POOL_LABELS[m.pool] ?? m.pool}) with automatic :free failover`,
       badge: { text: { en: '$0' }, tone: 'success' },
     })),
   ];

@@ -2,11 +2,15 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [1.6.3] — 2026-12-10
+
+### Added
+
+- **Optional second free pool (OpenRouter).** The proxy now routes across more than one free catalogue. Storing an OpenRouter key (`NUMES_OPENROUTER_KEY`, `OPENROUTER_API_KEY`, or `refs.OPENROUTER_API_KEY` in DSH's credential file) mounts a second pool; without a key nothing changes and routing stays Numes-only. Both pools share one `:free` guard, one retry schedule and one set of counters, and the default order is Numes-first with OpenRouter appended, so adding the pool cannot move a request that Numes can still serve. `/health` and `/status` report per-pool chains, freshness and `lastGood`; `GET /ping` gains `?pool=numes|openrouter` and stamps a `pool` field on every result. `NUMES_OPENROUTER_DISABLED=1` keeps the pool off even when a key is stored. Documented in `tools/README.md`.
 
 ### Fixed
 
-- **`numes proxy unreachable … fetch failed` no longer ends the turn.** The plugin's `stream()` did a single `fetch` against the local proxy, so a proxy that was still booting or restarting surfaced as an immediate `TRANSPORT` failure — the same symptom as a crashed proxy, but self-healing within seconds. Transport failures are now retried on the same ten-gap schedule used for 429 (`1s → 2s → 3s → 5s → 8s → 13s → 20s → 30s → 45s → 60s`, `NUMES_PLUGIN_TRANSPORT_BACKOFF_MS`), aborting immediately on client cancellation. `providerRetryPolicy()` now reports that schedule to DSH instead of the previous `maxRetries: 1` / `maxDelayMs: 3000`, so the host does not impose a shorter one. Real HTTP answers from the proxy (`401`/`429`/`503`) are still not retried at this layer. A new regression test starts the proxy in the middle of the retry window and asserts the call reaches it instead of failing transport.
+- **`numes proxy unreachable … fetch failed` no longer ends the turn.** The plugin's `stream()` did a single `fetch` against the local proxy, so a proxy that was still booting or restarting surfaced as an immediate `TRANSPORT` failure — the same symptom as a crashed proxy, but self-healing within seconds. Transport failures are now retried on the same ten-gap schedule used for 429 (`1s → 2s → 3s → 5s → 8s → 13s → 20s → 30s → 45s → 60s`, `NUMES_PLUGIN_TRANSPORT_BACKOFF_MS`), aborting immediately on client cancellation. `providerRetryPolicy()` now reports that schedule to DSH instead of the previous `maxRetries: 1` / `maxDelayMs: 3000`, so the host does not impose a shorter one. Real HTTP answers from the proxy (`401`/`429`/`503`) are still not retried at this layer. A regression test starts the proxy in the middle of the retry window and asserts the call reaches it instead of failing transport.
 
 ### Changed
 

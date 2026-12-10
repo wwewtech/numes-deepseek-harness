@@ -80,6 +80,9 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false);
       const [lastCheck, setLastCheck] = React.useState(null);
       const [copied, setCopied] = React.useState(null);
+      const [pinging, setPinging] = React.useState(false);
+      const [ping, setPing] = React.useState(null);
+      const [pingError, setPingError] = React.useState(null);
       const mounted = React.useRef(true);
       React.useEffect(() => () => { mounted.current = false; }, []);
 
@@ -135,8 +138,39 @@ window.__ModuleLoader__.load({
         } catch {}
       };
 
+      // Probe every mounted free pool through the proxy's own GET /ping, so the
+      // report uses the same guard and deadlines as real traffic rather than a
+      // browser-side guess.
+      const runPing = async (pool) => {
+        setPinging(true);
+        setPingError(null);
+        try {
+          const qs = new URLSearchParams({ discover: '1' });
+          if (pool) qs.set('pool', pool);
+          const res = await fetch(`http://127.0.0.1:8787/ping?${qs.toString()}`, { cache: 'no-store' });
+          const data = await res.json();
+          if (!mounted.current) return;
+          if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+          setPing(data);
+        } catch (e) {
+          if (mounted.current) setPingError(String(e.message || e));
+        } finally {
+          if (mounted.current) {
+            setPinging(false);
+            await refresh();
+          }
+        }
+      };
+
       const healthy = state.status === 'ready';
       const data = state.data || {};
+      // `free.pools` is the current shape; an older proxy only reports
+      // `free.models`, which is rendered as one Numes pool so the tab keeps
+      // working across a proxy upgrade.
+      const pools = Array.isArray(data.free?.pools) && data.free.pools.length
+        ? data.free.pools
+        : [{ id: 'numes', label: 'Numes', models: data.free?.models || [], upstream: data.proxy?.upstream }];
+      const pingByModel = new Map((ping?.results || []).map(r => [r.model, r]));
 
       return h('div', {
         style: {
@@ -181,29 +215,86 @@ window.__ModuleLoader__.load({
         ),
 
         h(Card, {},
-          h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px', letterSpacing: '0.02em' } }, 'FREE MODELS'),
-          healthy && Array.isArray(data.free?.models) && data.free.models.length
-            ? h('div', { style: { display: 'grid', gridTemplateColumns: '1fr auto', gap: '8px', alignItems: 'center' } },
-                data.free.models.map((id) => h(React.Fragment, { key: id },
-                  h('div', {
-                    style: {
-                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-                      fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    },
-                  }, id),
+          h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px', letterSpacing: '0.02em' } }, 'FREE POOLS'),
+          healthy && pools.length
+            ? pools.map(pool => h('div', {
+                key: pool.id,
+                style: { marginBottom: '12px' },
+              },
+                h('div', {
+                  style: {
+                    display: 'flex', alignItems: 'center', gap: '8px',
+                    justifyContent: 'space-between', marginBottom: '6px',
+                  },
+                },
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+                    h('span', { style: { fontSize: '13px', fontWeight: 600 } }, pool.label || pool.id),
+                    h(Badge, { tone: 'success' }, `$0 · ${(pool.models || []).length}`),
+                    pool.pinned ? h(Badge, { tone: 'warn' }, 'pinned') : null,
+                  ),
                   h(Button, {
-                    primary: false,
-                    onClick: () => forceModel(id),
-                    title: 'Make this the sticky model',
-                  }, busy ? '...' : 'Pin'),
-                )),
-              )
+                    onClick: () => runPing(pool.id),
+                    title: `Probe every ${pool.label || pool.id} free model`,
+                  }, pinging ? '…' : 'Ping'),
+                ),
+                h('div', {
+                  style: { fontSize: '11px', color: 'var(--dsw-alias-text-secondary, #6b7280)', marginBottom: '6px' },
+                }, pool.upstream || ''),
+                (pool.models || []).length
+                  ? h('div', { style: { display: 'grid', gridTemplateColumns: '1fr auto', gap: '8px', alignItems: 'center' } },
+                      pool.models.map((id) => h(React.Fragment, { key: id },
+                        h('div', {
+                          style: {
+                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                            fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                          },
+                          title: id,
+                        },
+                          id,
+                          h('span', {
+                            style: { marginLeft: '8px', fontSize: '11px', color: 'var(--dsw-alias-text-secondary, #6b7280)' },
+                          }, describePing(pingByModel.get(id))),
+                        ),
+                        h(Button, {
+                          primary: false,
+                          onClick: () => forceModel(id),
+                          title: 'Make this the sticky model',
+                        }, busy ? '...' : 'Pin'),
+                      )),
+                    )
+                  : h('div', { style: { color: 'var(--dsw-alias-text-secondary, #6b7280)', fontSize: '13px' } },
+                      state.status === 'loading' ? 'Loading…' : 'No :free models discovered yet.'),
+              ))
             : h('div', { style: { color: 'var(--dsw-alias-text-secondary, #6b7280)', fontSize: '13px' } },
                 state.status === 'loading' ? 'Loading…' : 'No :free models discovered yet.'),
         ),
 
+        (ping || pingError) && h(Card, {},
+          h('div', {
+            style: {
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              gap: '12px', marginBottom: '8px',
+            },
+          },
+            h('div', { style: { fontSize: '13px', fontWeight: 600, letterSpacing: '0.02em' } }, 'PING RESULT'),
+            ping && h(Badge, { tone: ping.ok ? 'success' : 'warn' },
+              `${ping.responded?.length ?? 0}/${ping.checked ?? 0} answered`),
+          ),
+          pingError && h('div', { style: { color: '#dc2626', fontSize: '13px' } }, `Ping failed: ${pingError}`),
+          ping && (ping.results || []).map(r => h(Row, {
+            key: r.model,
+            label: `${r.pool || 'numes'} · ${r.model}`,
+            value: r.ok ? `${r.latencyMs} ms` : `failed ${r.status || ''} ${r.error ? String(r.error).slice(0, 60) : ''}`,
+            mono: true,
+          })),
+          ping && h('p', {
+            style: { margin: '8px 0 0', fontSize: '12px', color: 'var(--dsw-alias-text-secondary, #6b7280)' },
+          }, `Checked ${ping.checked} of ${ping.total} in ${ping.durationMs} ms · each probe is one 1-token completion, so a failed probe costs nothing.`),
+        ),
+
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' } },
           h(Button, { primary: true, onClick: refresh }, 'Refresh status'),
+          h(Button, { onClick: () => runPing(null) }, pinging ? 'Pinging…' : 'Ping all free models'),
           h(Button, {
             onClick: () => copy('dsh plugin --profile desktop add github:wwewtech/numes-deepseek-harness'),
           }, copied === 'dsh plugin --profile desktop add github:wwewtech/numes-deepseek-harness' ? 'Copied!' : 'Copy install command'),

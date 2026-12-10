@@ -1,11 +1,18 @@
 #!/usr/bin/env node
 /**
- * numes-free-failover.mjs — local OpenAI-compatible failover proxy for the
- * free (`:free`) Numes catalogue, with persistent retry rounds.
+ * numes-free-failover.mjs — local OpenAI-compatible failover proxy for free
+ * (`:free`) catalogues, with persistent retry rounds.
+ *
+ * Pools: Numes (`:free` Numes catalogue, the original pool) and, when a key
+ * resolves, OpenRouter (`:free` OpenRouter catalogue). Every pool is gated by
+ * the same free guard and driven by the same retry engine, so a `:free` model
+ * from either pool is probed by GET /ping and retried by the same rounds.
  *
  * Listens on 127.0.0.1 only. For every chat completion it tries the free
  * models in order (last successful one first) until one returns a usable
  * response, then pipes that response straight through, streaming included.
+ * The order is cross-pool: a Numes-first default keeps the original routing,
+ * and a request that names a pool-qualified model is pinned to that pool.
  *
  * If every model fails, it does NOT give up: it waits and starts a new
  * round over all models. Rounds are spaced by an exponential backoff
@@ -17,8 +24,8 @@
  * The two Numes errors that mean "stop retrying" (401 bad key, 402 out
  * of funds) abort the rounds early instead of hammering a dead account.
  *
- * No dependencies. Node.js 18+. The key is read from NUMES_API_KEY or from
- * DSH's own credential file; it is never logged.
+ * No dependencies. Node.js 18+. Keys are read from the environment or from
+ * DSH's own credential file; they are never logged.
  *
  * Optional environment:
  *   NUMES_PROXY_PORT                default 8787
@@ -41,6 +48,21 @@
  *   NUMES_PROXY_PING_TIMEOUT_MS     per-model deadline for GET /ping, default 60000
  *   NUMES_PROXY_PING_CONCURRENCY    models probed in parallel by GET /ping, default 4
  *   NUMES_PROXY_PING_MAX_MODELS     max models probed per GET /ping call, default 40
+ *
+ * Optional second free pool (OpenRouter), enabled by a resolvable key:
+ *   NUMES_OPENROUTER_DISABLED=1      never mount the pool, even with a key
+ *                                   stored (tests and single-pool setups)
+ *   NUMES_OPENROUTER_KEY            OpenRouter key; falls back to
+ *                                   OPENROUTER_API_KEY in the environment and
+ *                                   then to refs.OPENROUTER_API_KEY in DSH's
+ *                                   ~/.dsh/.credentials.yaml. No key = the pool
+ *                                   is not mounted at all.
+ *   NUMES_OPENROUTER_UPSTREAM       default https://openrouter.ai/api/v1
+ *   NUMES_OPENROUTER_CHAIN          comma-separated pinned OpenRouter chain;
+ *                                   default meta/muse-ember-1.1:free
+ *   NUMES_OPENROUTER_REASONING      reasoning effort sent when the caller names
+ *                                   none (some free endpoints refuse "no
+ *                                   reasoning"), default "medium"; "" disables
  *
  * Optional request headers:
  *   X-Numes-Force-Model  try this single model only
@@ -81,6 +103,11 @@ const DEFAULT_CHAIN = [
   'dealignai/glm-5.3-uncensored-fp8:free',
   'uniboshi/kimi-k3-abliterated-v1:free',
 ];
+// The second pool's own fallback: with no discovery yet (a blocked probe, a
+// cold start) the model still has to be visible and selectable, so the free
+// endpoint the user asked for is listed by default. Discovery replaces this
+// list as soon as it answers.
+const DEFAULT_OPENROUTER_CHAIN = ['meta/muse-ember-1.1:free'];
 
 // Free-model guard: strip a `:free` model down to its paid twin?  Never.
 // Any model id that reaches the upstream MUST end with :free.  Guard on
@@ -93,13 +120,42 @@ export function assertFree(id) {
 }
 
 export function resolveKey() {
-  if (process.env.NUMES_API_KEY) return process.env.NUMES_API_KEY;
+  return resolveCredential('NUMES_API_KEY');
+}
+
+/**
+ * Resolve one credential by name, in DSH's own precedence order: the
+ * launching environment first, then `refs.<name>` in `$DSH_HOME/.credentials.yaml`.
+ * A value is never logged, and only the plain `refs:` section is read — the
+ * `records:` section holds structured grants, not simple keys.
+ * @param {string} name - reference name, e.g. `OPENROUTER_API_KEY`.
+ * @returns {string|null} the secret text, or null when nothing is stored.
+ */
+export function resolveCredential(name) {
+  if (!name) return null;
+  if (process.env[name]) return process.env[name];
   try {
     const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
     const file = path.join(dshHome, '.credentials.yaml');
-    const m = fs.readFileSync(file, 'utf8').match(/^\s*NUMES_API_KEY:\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s#\r\n]+))/m);
+    const text = fs.readFileSync(file, 'utf8');
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = text.match(new RegExp(`^\\s*${escaped}:\\s*(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)'|([^\\s#\\r\\n]+))`, 'm'));
     if (m) return m[1] || m[2] || m[3];
   } catch { /* fall through */ }
+  return null;
+}
+
+/**
+ * Resolve the OpenRouter key for the second free pool. Three names are tried
+ * so a user can store it under whichever reference the rest of their setup
+ * already uses; the first non-empty one wins.
+ * @returns {string|null} the key, or null when the pool should not mount.
+ */
+export function resolveOpenRouterKey() {
+  for (const name of ['NUMES_OPENROUTER_KEY', 'OPENROUTER_API_KEY']) {
+    const value = resolveCredential(name);
+    if (value) return value;
+  }
   return null;
 }
 
@@ -163,9 +219,79 @@ export function createProxy(options = {}) {
     throw new Error('no Numes key: set NUMES_API_KEY or store it in ~/.dsh/.credentials.yaml');
   }
 
-  let autoChain = null;
+  // ── Free pools ──────────────────────────────────────────────────────────
+  // Every pool is the same four facts: where its API lives, which key
+  // authenticates it, which `:free` models it currently offers, and which of
+  // those the user pinned. Routing, discovery, GET /ping and the retry rounds
+  // all read from this one table, so a new pool inherits the guard, the
+  // schedule and the counters instead of growing its own copy of them.
+  //
+  // `reasoningEffort`, when set, is merged into a request that names no
+  // reasoning at all: some `:free` endpoints (OpenRouter's Muse Ember) answer
+  // 400 to an explicit "no reasoning" and think by default, so staying silent
+  // would leave the caller's intent unstated rather than honoured.
+  const OPENROUTER_UPSTREAM = options.openrouterUpstream || process.env.NUMES_OPENROUTER_UPSTREAM || 'https://openrouter.ai/api/v1';
+  // `openrouterKey: null` (or NUMES_OPENROUTER_DISABLED=1) is an explicit
+  // "do not mount this pool", distinct from "no key was found": the first must
+  // stay off even after a key is later stored, the second is retried.
+  const OPENROUTER_OFF = options.openrouterKey === null
+    || (options.openrouterKey === undefined && process.env.NUMES_OPENROUTER_DISABLED === '1');
+  const OPENROUTER_KEY = OPENROUTER_OFF
+    ? null
+    : (options.openrouterKey !== undefined ? options.openrouterKey : resolveOpenRouterKey());
+  const OPENROUTER_CHAIN = (options.openrouterChain
+    || (process.env.NUMES_OPENROUTER_CHAIN || DEFAULT_OPENROUTER_CHAIN.join(','))
+      .split(',').map(s => s.trim()).filter(Boolean));
+  const OPENROUTER_PINNED = Boolean(options.openrouterChain || process.env.NUMES_OPENROUTER_CHAIN);
+  const OPENROUTER_REASONING = options.openrouterReasoning !== undefined
+    ? options.openrouterReasoning
+    : (process.env.NUMES_OPENROUTER_REASONING !== undefined
+      ? process.env.NUMES_OPENROUTER_REASONING
+      : 'medium');
+
+  /** @type {Map<string, object>} pool id -> pool state, in routing order. */
+  const pools = new Map();
+  pools.set('numes', {
+    id: 'numes',
+    label: 'Numes',
+    upstream: UPSTREAM,
+    key: KEY,
+    chain: CHAIN,
+    pinned: pinnedChain,
+    autoChain: null,
+    lastGood: null,
+    discoveredMeta: new Map(),
+    armsFreePriceCap: true,
+    reasoningEffort: null,
+    headers: () => ({}),
+  });
+  if (OPENROUTER_KEY) {
+    OPENROUTER_CHAIN.forEach(assertFree);
+    pools.set('openrouter', {
+      id: 'openrouter',
+      label: 'OpenRouter',
+      upstream: OPENROUTER_UPSTREAM.replace(/\/+$/, ''),
+      key: OPENROUTER_KEY,
+      chain: OPENROUTER_CHAIN,
+      pinned: OPENROUTER_PINNED,
+      autoChain: null,
+      lastGood: null,
+      discoveredMeta: new Map(),
+      // OpenRouter's own per-request price ceiling. `max_price` is a Numes /
+      // OpenRouter-style router knob; the pool flag keeps it from being sent
+      // to a gateway that would reject an unknown `provider` object.
+      armsFreePriceCap: true,
+      reasoningEffort: OPENROUTER_REASONING === '' ? null : OPENROUTER_REASONING,
+      // Attribution headers OpenRouter publishes for app rankings; they carry
+      // no secrets and identify the harness, not the user.
+      headers: () => ({
+        'HTTP-Referer': 'https://github.com/wwewtech/numes-deepseek-harness',
+        'X-Title': 'DeepSeek Harness',
+      }),
+    });
+  }
+
   let lastGood = null;
-  const discoveredMeta = new Map();
   const stats = {
     started: new Date().toISOString(),
     attempts: 0, successes: 0, failovers: 0, failures: 0,
@@ -176,48 +302,75 @@ export function createProxy(options = {}) {
   const log = options.log || ((...a) => console.log(new Date().toISOString(), ...a));
   const onDiscovery = typeof options.onDiscovery === 'function' ? options.onDiscovery : null;
 
-  /** The model list routing actually uses right now. */
+  const poolList = () => [...pools.values()];
+
+  /** The models one pool routes to right now. */
+  function poolChain(pool) {
+    return !pool.pinned && pool.autoChain && pool.autoChain.length ? pool.autoChain : pool.chain;
+  }
+
+  /** The model list routing actually uses right now, across every pool. */
   function activeChain() {
-    return !pinnedChain && autoChain && autoChain.length ? autoChain : CHAIN;
+    const out = [];
+    for (const pool of poolList()) {
+      for (const id of poolChain(pool)) if (!out.includes(id)) out.push(id);
+    }
+    return out;
+  }
+
+  /** The pool that owns a model id, or null for an id no pool lists. */
+  function poolOf(model) {
+    for (const pool of poolList()) {
+      if (poolChain(pool).includes(model)) return pool;
+    }
+    return null;
   }
 
   function listModelsPayload() {
-    return activeChain().map(id => {
-      const meta = discoveredMeta.get(id);
-      return {
-        id,
-        object: 'model',
-        owned_by: 'numes-free-failover',
-        ...(meta?.name ? { name: meta.name } : {}),
-        ...(meta?.contextWindow ? { context_window: meta.contextWindow } : {}),
-        ...(meta?.maxTokens ? { max_tokens: meta.maxTokens } : {}),
-      };
-    });
+    const out = [];
+    for (const pool of poolList()) {
+      for (const id of poolChain(pool)) {
+        const meta = pool.discoveredMeta.get(id);
+        out.push({
+          id,
+          object: 'model',
+          owned_by: `numes-free-failover:${pool.id}`,
+          pool: pool.id,
+          ...(meta?.name ? { name: meta.name } : {}),
+          ...(meta?.contextWindow ? { context_window: meta.contextWindow } : {}),
+          ...(meta?.maxTokens ? { max_tokens: meta.maxTokens } : {}),
+        });
+      }
+    }
+    return out;
   }
 
   /**
-   * Catalogue discovery: GET /models returns every model the key can see;
-   * free entries appear as their own `:free` rows.  Refresh autoChain so a
-   * removed free offer disappears from routing and a new one joins it,
-   * without touching a user-pinned NUMES_CHAIN.  Failure keeps the last
-   * good list; discovery never blocks or kills requests.
+   * Catalogue discovery for one pool: GET /models returns every model its key
+   * can see; free entries appear as their own `:free` rows. Refresh the pool's
+   * autoChain so a removed free offer disappears from routing and a new one
+   * joins it, without touching a user-pinned chain. Failure keeps the last
+   * good list; discovery never blocks or kills requests, and one broken pool
+   * never hides another pool's models.
+   * @param {object} pool - the pool to refresh.
+   * @returns {Promise<void>} resolves once the pool's chain is as fresh as it gets.
    */
-  async function discoverFreeModels() {
+  async function discoverPool(pool) {
     try {
-      const res = await fetch(`${UPSTREAM}/models`, {
-        headers: { Authorization: `Bearer ${KEY}` },
+      const res = await fetch(`${pool.upstream}/models`, {
+        headers: { Authorization: `Bearer ${pool.key}`, ...pool.headers() },
         signal: AbortSignal.timeout(30_000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const list = await res.json();
       const freeRows = (list.data || []).filter(m => typeof m?.id === 'string' && m.id.endsWith(':free'));
       const free = freeRows.map(m => m.id);
-      const before = autoChain ? autoChain.join(',') : '(none)';
-      stats.discovered = { free: free.length, at: new Date().toISOString() };
+      const before = pool.autoChain ? pool.autoChain.join(',') : '(none)';
+      pool.discovered = { free: free.length, at: new Date().toISOString() };
       for (const row of freeRows) {
         const cw = Number(row.context_length);
         const mt = Number(row.top_provider?.max_completion_tokens ?? row.max_completion_tokens);
-        discoveredMeta.set(row.id, {
+        pool.discoveredMeta.set(row.id, {
           id: row.id,
           name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : null,
           contextWindow: Number.isFinite(cw) && cw > 0 ? cw : null,
@@ -225,17 +378,32 @@ export function createProxy(options = {}) {
         });
       }
       if (free.length) {
-        autoChain = free;
+        pool.autoChain = free;
         if (before !== free.join(',')) {
-          log(`discovery: ${free.length} free models in catalogue${pinnedChain ? ' (NUMES_CHAIN pinned, not applied)' : ''}`);
-          if (!pinnedChain) log(`discovery: chain now ${free.join(', ')}`);
-          onDiscovery?.(listModelsPayload());
+          log(`discovery[${pool.id}]: ${free.length} free models in catalogue${pool.pinned ? ` (${pool.id} chain pinned, not applied)` : ''}`);
+          if (!pool.pinned) log(`discovery[${pool.id}]: chain now ${free.join(', ')}`);
+          // Discovery of a pinned pool changes nothing routable, so it must
+          // not wake the picker with the same list it already had.
+          if (!pool.pinned) onDiscovery?.(listModelsPayload());
         }
       } else {
-        log('discovery: 0 free models in catalogue (keeping current chain)');
+        log(`discovery[${pool.id}]: 0 free models in catalogue (keeping current chain)`);
       }
     } catch (err) {
-      log(`discovery failed (keeping last list): ${err.message}`);
+      log(`discovery[${pool.id}] failed (keeping last list): ${err.message}`);
+    }
+  }
+
+  /**
+   * Refresh every pool's free catalogue. Each pool is probed independently so
+   * one upstream being blocked or down cannot stall the others.
+   * @returns {Promise<void>} resolves after all pools finished their attempt.
+   */
+  async function discoverFreeModels() {
+    await Promise.all(poolList().map(pool => discoverPool(pool)));
+    const free = poolList().reduce((n, pool) => n + (pool.discovered?.free ?? 0), 0);
+    if (poolList().some(pool => pool.discovered)) {
+      stats.discovered = { free, at: new Date().toISOString() };
     }
   }
 
@@ -292,6 +460,34 @@ export function createProxy(options = {}) {
   }
 
   /**
+   * Build the request one pool receives for one model.
+   *
+   * Two guards ride along: every id must end in `:free`, and (where the
+   * upstream understands it) `provider.max_price {0,0}` caps every rate at
+   * zero per request, so even a catalogue mistake cannot route this call to a
+   * paid endpoint. A caller-supplied provider block keeps its own fields, but
+   * the zero cap always wins. A pool that states a `reasoningEffort` fills it
+   * in only when the caller named none, which keeps an explicit choice intact.
+   * @param {object} pool - the pool serving this model.
+   * @param {string} model - the `:free` model id.
+   * @param {object} parsedBody - the caller's Chat Completions body.
+   * @returns {object} the upstream request body.
+   */
+  function requestBody(pool, model, parsedBody) {
+    const body = { ...parsedBody, model };
+    if (pool.armsFreePriceCap) {
+      body.provider = {
+        ...(parsedBody.provider && typeof parsedBody.provider === 'object' ? parsedBody.provider : {}),
+        max_price: { prompt: 0, completion: 0 },
+      };
+    }
+    if (pool.reasoningEffort && body.reasoning === undefined && body.reasoning_effort === undefined) {
+      body.reasoning = { effort: pool.reasoningEffort };
+    }
+    return body;
+  }
+
+  /**
    * One upstream try. Returns {ok:true,text,ms} or {ok:false,status,body}.
    * Errors that mean "the account is dead" are marked fatal.
    * `deadlineMs` bounds the call (headers plus body): free models can need a
@@ -299,6 +495,7 @@ export function createProxy(options = {}) {
    */
   async function attempt(model, parsedBody, clientSignal, stream, deadlineMs) {
     assertFree(model);
+    const pool = poolOf(model) ?? pools.get('numes');
     const controller = new AbortController();
     const onClientAbort = () => controller.abort();
     clientSignal.addEventListener('abort', onClientAbort, { once: true });
@@ -307,25 +504,15 @@ export function createProxy(options = {}) {
     const started = Date.now();
     let streamingSuccess = false;
     try {
-      const res = await fetch(`${UPSTREAM}/chat/completions`, {
+      const res = await fetch(`${pool.upstream}/chat/completions`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${KEY}`,
+          Authorization: `Bearer ${pool.key}`,
           'Content-Type': 'application/json',
           Accept: stream ? 'text/event-stream' : 'application/json',
+          ...pool.headers(),
         },
-        body: JSON.stringify({
-          ...parsedBody,
-          model,
-          // Second free-guard: cap every rate at zero per request, so even a
-          // catalogue mistake cannot route this call to a paid endpoint.
-          // Merged, not replaced: a caller-supplied provider block keeps its
-          // own fields, but the zero cap always wins.
-          provider: {
-            ...(parsedBody.provider && typeof parsedBody.provider === 'object' ? parsedBody.provider : {}),
-            max_price: { prompt: 0, completion: 0 },
-          },
-        }),
+        body: JSON.stringify(requestBody(pool, model, parsedBody)),
         signal: controller.signal,
       });
       if (!res.ok) {
@@ -334,7 +521,7 @@ export function createProxy(options = {}) {
         // 429 rate_limited and 503 service_unavailable can carry Retry-After:
         // the platform's own "wait this long" hint, in seconds or as a date.
         const retryAfter = parseRetryAfter(res.headers.get('retry-after'));
-        return { ok: false, status: res.status, body: text.slice(0, 400), fatal, retryAfter };
+        return { ok: false, status: res.status, body: text.slice(0, 400), fatal, retryAfter, pool: pool.id };
       }
       if (stream) {
         if (!res.body) {
@@ -370,10 +557,12 @@ export function createProxy(options = {}) {
  * One 1-token chat request per model, a few in parallel, each under its own
  * deadline. Probes go through the same attempt() the chat route uses, so the
  * free-only guard and the zero price cap cannot be bypassed by this path, and
- * no key or prompt text is ever logged. Question parameters:
+ * no key or prompt text is ever logged. Every mounted pool is probed, so one
+ * call answers for Numes and OpenRouter alike. Question parameters:
  *
  *   ?model=id[:free][&model=...]  probe exactly these (comma lists and
  *                                 repeated params accepted; all must be :free)
+ *   ?pool=numes|openrouter        probe only this pool's active chain
  *   ?concurrency=N                models probed at once (default 4, clamped to 32)
  *   ?timeout=ms                   per-model deadline (default 60s, clamped to 10 min)
  *   ?discover=0                   skip refreshing the catalogue first
@@ -400,6 +589,13 @@ async function handlePing(req, res, url, signal) {
       });
     }
   }
+  const poolFilter = (url.searchParams.get('pool') || '').trim();
+  if (poolFilter && !pools.has(poolFilter)) {
+    return sendJson(res, 400, {
+      error: { message: `unknown pool "${poolFilter}"`, code: 400 },
+      hint: `mounted pools: ${poolList().map(p => p.id).join(', ')}`,
+    });
+  }
   const concurrency = Math.min(32, Math.max(1, Math.floor(Number(url.searchParams.get('concurrency'))) || PING_CONCURRENCY));
   const timeoutMs = Math.min(600_000, Math.max(1, Math.floor(Number(url.searchParams.get('timeout'))) || PING_TIMEOUT_MS));
   const discover = url.searchParams.get('discover') !== '0';
@@ -411,7 +607,9 @@ async function handlePing(req, res, url, signal) {
     log('ping: refreshing catalogue before probing');
     await discoverFreeModels();
   }
-  const requested = pinned ? raw : activeChain();
+  const requested = pinned
+    ? raw
+    : (poolFilter ? poolChain(pools.get(poolFilter)) : activeChain());
   const total = requested.length;
   const models = requested
     .filter(id => typeof id === 'string' && id.endsWith(':free'))
@@ -419,7 +617,7 @@ async function handlePing(req, res, url, signal) {
   if (!models.length) {
     return sendJson(res, 503, {
       ok: false,
-      error: 'no free models to probe: discovery found none and NUMES_CHAIN is empty',
+      error: 'no free models to probe: discovery found none and no chain is configured',
     });
   }
 
@@ -443,10 +641,14 @@ async function handlePing(req, res, url, signal) {
         false,
         timeoutMs,
       );
+      // The pool rides along so a caller can tell "Numes is down" from
+      // "OpenRouter is down" without re-reading /v1/models.
+      const pool = poolOf(model)?.id ?? null;
       results[i] = r.ok
-        ? { model, ok: true, status: 200, latencyMs: r.ms }
+        ? { model, pool, ok: true, status: 200, latencyMs: r.ms }
         : {
             model,
+            pool,
             ok: false,
             status: r.status,
             latencyMs: Date.now() - before,
@@ -472,6 +674,8 @@ async function handlePing(req, res, url, signal) {
     total,
     truncated: ranked.length < total,
     pinned,
+    pool: poolFilter || null,
+    pools: poolList().map(p => ({ id: p.id, label: p.label, models: poolChain(p).length })),
     concurrency,
     timeoutMs,
     responded,
@@ -530,7 +734,22 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${boundPort}`}`);
     const routePath = url.pathname;
     if (req.method === 'GET' && (routePath === '/health' || routePath === '/v1/health')) {
-      return sendJson(res, 200, { ok: true, lastGood, chain: activeChain(), backoff: BACKOFF_MS, stats });
+      return sendJson(res, 200, {
+        ok: true,
+        lastGood,
+        chain: activeChain(),
+        pools: poolList().map(pool => ({
+          id: pool.id,
+          label: pool.label,
+          chain: poolChain(pool),
+          pinned: pool.pinned,
+          lastGood: pool.lastGood,
+          discoveredAt: pool.discovered?.at || null,
+          discoveredCount: pool.discovered?.free ?? null,
+        })),
+        backoff: BACKOFF_MS,
+        stats,
+      });
     }
     if (req.method === 'GET' && (routePath === '/status' || routePath === '/v1/status')) {
       // Human-friendly one-glance status: what we route to, what we avoid,
@@ -545,6 +764,22 @@ const server = http.createServer(async (req, res) => {
           discoveredCount: stats.discovered?.free ?? null,
           lastGood,
           guard: ':free suffix + provider.max_price {prompt:0, completion:0} on every request',
+          // Per-pool detail: the UI (and any script) can tell which catalogue
+          // a model came from, how fresh that catalogue is, and whether the
+          // pool is user-pinned, without guessing from the id.
+          pools: poolList().map(pool => ({
+            id: pool.id,
+            label: pool.label,
+            upstream: pool.upstream,
+            pinned: pool.pinned,
+            configuredChain: pool.chain,
+            chain: poolChain(pool),
+            models: poolChain(pool),
+            discoveredAt: pool.discovered?.at || null,
+            discoveredCount: pool.discovered?.free ?? null,
+            lastGood: pool.lastGood,
+            reasoningEffort: pool.reasoningEffort,
+          })),
         },
         retry: {
           backoffMs: BACKOFF_MS,
@@ -600,14 +835,30 @@ const server = http.createServer(async (req, res) => {
       try { assertFree(requestedModel); }
       catch (e) { return sendJson(res, 400, { error: { message: e.message, code: 400 } }); }
     }
-    let chain = chainOverride
-      ? String(chainOverride).split(',').map(s => s.trim()).filter(Boolean)
-      : (!force && requestedModel.includes('/')
-        ? [requestedModel, ...route.filter(m => m !== requestedModel)]
-        : (lastGood && route.includes(lastGood)
-          ? [lastGood, ...route.filter(m => m !== lastGood)]
-          : route));
-    if (force) chain = [String(force).trim()];
+    // The chain is cross-pool: naming a pool-qualified model pins the request
+    // to that pool (that is how the UI's per-model "use this one" works
+    // without a second provider row), while the default order keeps Numes
+    // first and appends OpenRouter, exactly as `activeChain()` reports.
+    let chain;
+    if (force) {
+      chain = [String(force).trim()];
+    } else if (chainOverride) {
+      chain = String(chainOverride).split(',').map(s => s.trim()).filter(Boolean);
+    } else if (requestedModel.includes('/')) {
+      const pool = poolOf(requestedModel);
+      const rest = pool ? poolChain(pool) : route;
+      chain = [requestedModel, ...rest.filter(m => m !== requestedModel)];
+    } else {
+      // Stickiness is per pool: a success on OpenRouter must not reorder the
+      // Numes pool (or the other way round) for the next request.
+      const sticky = [];
+      for (const pool of poolList()) {
+        if (pool.lastGood && poolChain(pool).includes(pool.lastGood) && !sticky.includes(pool.lastGood)) {
+          sticky.push(pool.lastGood);
+        }
+      }
+      chain = [...sticky, ...route.filter(m => !sticky.includes(m))];
+    }
     try { chain.forEach(assertFree); }
     catch (e) { return sendJson(res, 400, { error: { message: e.message, code: 400 } }); }
     // An empty override (`X-Numes-Chain: ,`) would otherwise spin rounds with
@@ -615,7 +866,7 @@ const server = http.createServer(async (req, res) => {
     if (!chain.length) chain = route;
     if (!chain.length) {
       return sendJson(res, 503, {
-        error: { code: 503, message: 'no free models to try: discovery found none and NUMES_CHAIN is empty' },
+        error: { code: 503, message: 'no free models to try: discovery found none and no chain is configured' },
       });
     }
 
@@ -672,12 +923,15 @@ const server = http.createServer(async (req, res) => {
           stats.successes++;
           if (i > 0) stats.failovers++;
           if (round > 1) stats.retries++;
+          const wonPool = poolOf(model);
+          if (wonPool) wonPool.lastGood = model;
           lastGood = model;
-          log(`success via ${model} in ${(r.ms / 1000).toFixed(1)}s (round ${round}, attempt ${i + 1}, total tries ${totalAttempts})`);
+          log(`success via ${model}${wonPool ? ` [${wonPool.id}]` : ''} in ${(r.ms / 1000).toFixed(1)}s (round ${round}, attempt ${i + 1}, total tries ${totalAttempts})`);
           res.writeHead(200, {
             'Content-Type': stream ? 'text/event-stream' : 'application/json',
             'Cache-Control': 'no-cache',
             'X-Numes-Free-Model': model,
+            'X-Numes-Free-Pool': wonPool?.id ?? 'numes',
             'X-Numes-Free-Attempts': String(totalAttempts),
             'X-Numes-Free-Round': String(round),
           });
@@ -722,16 +976,17 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         stats.failures++;
-        stats.lastError = { model, status: r.status, at: new Date().toISOString() };
+        stats.lastError = { model, pool: r.pool ?? null, status: r.status, at: new Date().toISOString() };
         lastError = r;
-        log(`fail ${model}: ${r.status} ${String(r.body).slice(0, 160)}`);
+        log(`fail ${model}${r.pool ? ` [${r.pool}]` : ''}: ${r.status} ${String(r.body).slice(0, 160)}`);
         // 401/402/403 mean the account or key is unusable: rounds are futile.
         if (r.fatal) {
           log(`fatal error ${r.status}: stopping rounds`);
+          const poolLabel = poolOf(model)?.label ?? 'The provider';
           return sendJson(res, r.status, {
             error: {
               code: r.status,
-              message: `Numes rejected the key (HTTP ${r.status}); retrying cannot fix this`,
+              message: `${poolLabel} rejected the key (HTTP ${r.status}); retrying cannot fix this`,
               metadata: { error_type: r.status === 401 ? 'invalid_credentials' : 'insufficient_or_forbidden', last_upstream: String(r.body).slice(0, 300) },
             },
           });
@@ -807,14 +1062,17 @@ const server = http.createServer(async (req, res) => {
         server.off('error', reject);
         boundPort = server.address().port;
         if (!options.quiet) {
-          log(`listening on http://${HOST}:${boundPort} (chain of ${CHAIN.length} free models)`);
-          log(`upstream ${UPSTREAM}; key source: ${options.apiKey ? 'explicit' : (process.env.NUMES_API_KEY ? 'env' : '~/.dsh/.credentials.yaml')}`);
+          log(`listening on http://${HOST}:${boundPort} (${activeChain().length} free models across ${pools.size} pool(s))`);
+          for (const pool of poolList()) {
+            log(`pool ${pool.id}: ${poolChain(pool).length} free model(s) from ${pool.upstream}${pool.pinned ? ' (pinned chain)' : ''}`);
+          }
+          log(`primary upstream ${UPSTREAM}; key source: ${options.apiKey ? 'explicit' : (process.env.NUMES_API_KEY ? 'env' : '~/.dsh/.credentials.yaml')}`);
           log(`retry rounds: backoff ${BACKOFF_MS.map(m => m / 1000 + 's').join(' → ') || 'none'}${BACKOFF_MS.length ? ' → then ' + (BACKOFF_MS[BACKOFF_MS.length - 1] / 1000) + 's forever' : ''}, max rounds ${MAX_ROUNDS || '∞'}`);
           log(`free guard: :free suffix + provider.max_price{0,0} on every request; paid routes impossible`);
           log(`request lifetime cap: ${MAX_WAIT_MS > 0 ? (MAX_WAIT_MS / 1000) + 's' : 'none'}`);
         }
         if (DISCOVERY_MS > 0) {
-          if (!options.quiet) log(`catalogue discovery: every ${DISCOVERY_MS / 1000}s from GET /models${pinnedChain ? ' (NUMES_CHAIN pinned: discovery is informational)' : ''}`);
+          if (!options.quiet) log(`catalogue discovery: every ${DISCOVERY_MS / 1000}s from GET /models per pool`);
           void discoverFreeModels();
           discoveryTimer = setInterval(() => { void discoverFreeModels(); }, DISCOVERY_MS);
           discoveryTimer.unref?.();
@@ -829,6 +1087,15 @@ const server = http.createServer(async (req, res) => {
           discoverFreeModels,
           activeChain,
           listModelsPayload,
+          pools: () => poolList().map(pool => ({
+            id: pool.id,
+            label: pool.label,
+            upstream: pool.upstream,
+            pinned: pool.pinned,
+            chain: poolChain(pool),
+            lastGood: pool.lastGood,
+            discovered: pool.discovered ?? null,
+          })),
           close: () => new Promise(done => {
             if (discoveryTimer) clearInterval(discoveryTimer);
             server.close(() => done());

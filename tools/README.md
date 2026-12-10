@@ -240,6 +240,41 @@ $dead.StatusCode   # 400
 ($dead.Content | ConvertFrom-Json).error.message   # refusing non-free model ...
 ```
 
+## A second free pool (OpenRouter)
+
+The proxy can front more than one free catalogue at once. Mount a second pool by
+storing an OpenRouter key — no other configuration is required:
+
+```sh
+export NUMES_OPENROUTER_KEY=sk-or-...        # or OPENROUTER_API_KEY
+# or add `OPENROUTER_API_KEY:` under `refs:` in ~/.dsh/.credentials.yaml
+```
+
+Without a key the pool is not mounted at all: `/health` reports a single pool and
+routing is exactly the Numes-only behaviour described above. With a key:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NUMES_OPENROUTER_KEY` | *(none)* | OpenRouter key; falls back to `OPENROUTER_API_KEY`, then `refs.OPENROUTER_API_KEY` |
+| `NUMES_OPENROUTER_UPSTREAM` | `https://openrouter.ai/api/v1` | Pool base URL |
+| `NUMES_OPENROUTER_CHAIN` | `meta/muse-ember-1.1:free` | Pinned chain for this pool (auto-discovery replaces it otherwise) |
+| `NUMES_OPENROUTER_REASONING` | `medium` | Reasoning effort filled in when the caller names none; `""` disables |
+| `NUMES_OPENROUTER_DISABLED` | *(unset)* | `1` never mounts the pool, even with a key stored — used by tests and single-pool setups |
+
+Both pools share one guard, one retry schedule and one set of counters: a
+`:free` id from either catalogue is probed by `GET /ping`, retried by the same
+rounds, and can never be routed to a paid endpoint. The default order is
+Numes-first with OpenRouter appended, so adding the pool cannot change where a
+request goes when Numes can still serve it:
+
+```bash
+curl -s http://127.0.0.1:8787/health | jq '.pools[] | {id, chain: (.chain|length)}'
+curl -s "http://127.0.0.1:8787/ping?pool=openrouter" | jq '.responded, .failed'
+```
+
+`/ping` accepts `?pool=numes|openrouter` to probe one pool, and every result
+carries a `pool` field so a report tells you which catalogue answered.
+
 ## Security
 
 - Binds to `127.0.0.1` only; it is not reachable from your network.
