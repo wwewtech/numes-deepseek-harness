@@ -2,6 +2,18 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [1.6.2] — 2026-12-10
+
+### Added
+
+- **`.github/CODEOWNERS`** names the maintainer for every path; `check-repo.mjs` verifies it exists.
+
+### Removed
+
+- `publishConfig` in `package.json` claimed an npm registry the package was never published to (the name is still unclaimed). Use the git/DSH-bundle install path; nothing pointed at npm.
+
+The v1.6.1 tag was cut before these changes, so its tarball still carried the `publishConfig` field and had no `CODEOWNERS`. This release is the artifact that matches `master`.
+
 ## [1.6.1] — 2026-12-10
 
 ### Security
@@ -17,10 +29,6 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 - Integration test count in `README.md` and `README.zh.md` said 31 while the suite had grown to 44.
 - **The first v1.6.1 tarball embedded itself** (`./dist/` inside the archive, which also broke its own checksum) because `release.yml` built into a directory it then archived. The builder now writes to `$RUNNER_TEMP`, refuses to publish an archive containing `dist/`, and derives release notes from the matching CHANGELOG section via `tools/release-notes.cjs` (the initial body was the placeholder "See CHANGELOG.md…"). `check-repo.mjs` gains a release-tooling section so this cannot regress.
-
-### Removed
-
-- `publishConfig` in `package.json` claimed an npm registry the package was never published to (the name is still unclaimed). Use the git/DSH-bundle install path; nothing pointed at npm.
 
 ## [1.6.0] — 2026-12-08
 
