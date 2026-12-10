@@ -2,6 +2,20 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [1.6.5] — 2026-12-11
+
+### Added
+
+- **The Settings tab is tested, not just written.** `tests/client.test.mjs` loads the shipped `client.js` through a stub `window.__ModuleLoader__` and a minimal React, runs its mount effects against a mocked proxy, and asserts on the tree: both pool blocks with their model ids and upstreams, one **Ping** per pool plus **Ping all free models**, and an unreachable proxy that still renders instead of throwing. The tab is the only part of the bundle a user sees, so leaving it unrendered was the last untested surface.
+
+### Fixed
+
+- **A transient OpenRouter `403` no longer ends the request.** Observed live: a pinned `meta/muse-ember-1.1:free` request failed with `fatal error 403: stopping rounds`, and the identical request succeeded ten seconds later. Numes uses `403` for a forbidden account; OpenRouter answers `403 Access denied by security policy` from Cloudflare on the edge. Fatality is now per pool (`fatalStatuses`): Numes keeps `401/402/403`, OpenRouter keeps `401/402` and retries `403`. A regression test asserts both directions — the OpenRouter `403` is retried into a `200`, and a Numes `403` still ends the request.
+
+### Changed
+
+- **The duplicate OpenRouter route was removed from the profile.** The static `llm-pi-ai` route listed exactly one model, so the picker showed `meta/muse-ember-1.1:free` twice — once plain, once with failover. The pool row is strictly better (retries, `/ping`, Settings controls), so the static route is gone and the model appears once.
+
 ## [1.6.4] — 2026-12-11
 
 ### Changed
