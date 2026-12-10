@@ -23,6 +23,21 @@ export const inject = ['llm'];
 const PROVIDER_ID = 'numes-free';
 const PROVIDER_NAME = 'Numes (free, auto-failover)';
 
+// The proxy is a separate process: it can be restarting, still booting, or
+// briefly refusing connections. A single failed `fetch` used to surface as
+// "numes proxy unreachable ... fetch failed" and end the turn, so the adapter
+// now waits it out with the same patient schedule it uses for 429 — ten
+// widening gaps (~3 minutes end to end) before giving up for real.
+const DEFAULT_TRANSPORT_BACKOFF_MS = [1_000, 2_000, 3_000, 5_000, 8_000, 13_000, 20_000, 30_000, 45_000, 60_000];
+
+function transportBackoffMs() {
+  const raw = process.env.NUMES_PLUGIN_TRANSPORT_BACKOFF_MS || DEFAULT_TRANSPORT_BACKOFF_MS.join(',');
+  const parsed = raw.split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n >= 0);
+  return parsed.length ? parsed : DEFAULT_TRANSPORT_BACKOFF_MS;
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 function blocksOf(content) {
   if (typeof content === 'string') return content === '' ? [] : [{ type: 'text', text: content }];
   if (Array.isArray(content)) {
@@ -374,13 +389,17 @@ export class NumesFreeAdapter {
   }
 
   providerRetryPolicy() {
-    // The local failover proxy already handles model failover and retry rounds.
+    // The proxy retries model failover, 429 and 503 itself; this policy only
+    // governs DSH-level retries of a call that failed before the proxy could
+    // answer. Keep them aligned with the transport schedule so a restarting
+    // proxy is not turned into a failed turn by the host either.
+    const schedule = transportBackoffMs();
     return Object.freeze({
       mode: 'normal',
-      maxRetries: 1,
+      maxRetries: Math.max(1, schedule.length),
       retryableCodes: Object.freeze(['EMPTY_RESPONSE', 'SERVER', 'TIMEOUT', 'TRANSPORT']),
-      initialDelayMs: 500,
-      maxDelayMs: 3000,
+      initialDelayMs: schedule[0] ?? 500,
+      maxDelayMs: schedule[schedule.length - 1] ?? 60_000,
       jitterRatio: 0.1,
     });
   }
@@ -459,12 +478,12 @@ export class NumesFreeAdapter {
     };
     let response;
     try {
-      response = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/chat/completions`, {
+      response = await fetchWithTransportRetry(`${baseUrl.replace(/\/+$/, '')}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: options.signal,
-      });
+      }, options.signal, baseUrl);
     } catch (err) {
       if (options.signal?.aborted) {
         yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'request aborted', code: 'ABORTED' } } };
@@ -493,6 +512,40 @@ export class NumesFreeAdapter {
 
     yield* sseToStreamChunks(response, options.signal);
   }
+}
+
+/**
+ * `fetch` that survives a proxy which is not listening yet.
+ *
+ * A transport failure here means the local proxy process is down, restarting
+ * or still booting — all states that fix themselves within seconds. Retrying
+ * on the same widening schedule used for 429 keeps a session alive instead of
+ * ending the turn with "numes proxy unreachable ... fetch failed".
+ *
+ * HTTP error responses are NOT retried here: they are real answers from a live
+ * proxy (503/429 already have their own handling inside it).
+ */
+async function fetchWithTransportRetry(url, init, signal, baseUrl) {
+  const schedule = transportBackoffMs();
+  let lastErr;
+  for (let attempt = 0; attempt <= schedule.length; attempt++) {
+    if (signal?.aborted) throw lastErr ?? new Error('request aborted');
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      lastErr = err;
+      if (signal?.aborted) throw err;
+      if (attempt === schedule.length) break;
+      const wait = schedule[Math.min(attempt, schedule.length - 1)];
+      console.warn(`[numes-free] proxy at ${baseUrl} unreachable (${err?.message || err}); retry ${attempt + 1}/${schedule.length} in ${(wait / 1000).toFixed(1)}s`);
+      const until = Date.now() + wait;
+      while (Date.now() < until) {
+        if (signal?.aborted) throw err;
+        await sleep(Math.min(250, until - Date.now()));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 async function probeExternalProxy(baseUrl) {

@@ -4,6 +4,10 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- **`numes proxy unreachable … fetch failed` no longer ends the turn.** The plugin's `stream()` did a single `fetch` against the local proxy, so a proxy that was still booting or restarting surfaced as an immediate `TRANSPORT` failure — the same symptom as a crashed proxy, but self-healing within seconds. Transport failures are now retried on the same ten-gap schedule used for 429 (`1s → 2s → 3s → 5s → 8s → 13s → 20s → 30s → 45s → 60s`, `NUMES_PLUGIN_TRANSPORT_BACKOFF_MS`), aborting immediately on client cancellation. `providerRetryPolicy()` now reports that schedule to DSH instead of the previous `maxRetries: 1` / `maxDelayMs: 3000`, so the host does not impose a shorter one. Real HTTP answers from the proxy (`401`/`429`/`503`) are still not retried at this layer. A new regression test starts the proxy in the middle of the retry window and asserts the call reaches it instead of failing transport.
+
 ### Changed
 
 - **`429` no longer abandons the model that answered it.** A rate limit means the model exists and its shared free capacity is momentarily busy — switching to the next model just spends another offer's quota and usually 429s too. The proxy now retries **the same model** with ten widening gaps, `1s → 2s → 3s → 5s → 8s → 13s → 20s → 30s → 45s → 60s` (`NUMES_PROXY_429_BACKOFF_MS`, ~3 minutes end to end), before moving down the chain. A `Retry-After` hint larger than the gap always wins, the request-lifetime cap still applies, and retries are counted in `stats.rateLimited429` and reported by `/status` under `retry.rateLimit429BackoffMs`. `503` behaviour is unchanged: no capacity means move on immediately.

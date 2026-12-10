@@ -20,6 +20,7 @@ import {
   toOpenAiMessages,
   sseToStreamChunks,
   apply as applyDshPlugin,
+  NumesFreeAdapter,
 } from '../tools/dsh-plugin.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
