@@ -88,8 +88,9 @@ catalogue discovery: every 300s from GET /models
                     │  guard: id ends with ":free"?   │── no ──▶ 400 refused
                     │  guard: max_price {0,0} always  │
                     │                                 │
-                    │  chain: live, auto-discovered   │
-                    │  (auto-discovered, sticky)      │
+                    │  pools: Numes + OpenRouter      │
+                    │  one cross-pool chain, sticky   │
+                    │  per pool, auto-discovered      │
                     │                                 │
                     │  all failed? ─▶ wait ─▶ retry   │
                     │  5s→10s→15s→30s→1m→2m→5m→5m…    │
@@ -97,10 +98,39 @@ catalogue discovery: every 300s from GET /models
                     │                                 │
                     │  401/402/403? ──▶ stop now      │
                     └─────────────────────────────────┘
-                                      │  Bearer key (never logged)
-                                      ▼
-                     Numes API ──▶ free providers ──▶ $0
+                          │                        │
+                 Bearer NUMES_API_KEY    Bearer OPENROUTER_API_KEY
+                          ▼                        ▼
+              Numes API ─▶ free providers   OpenRouter ─▶ :free routes
+                          └────────── $0 ──────────┘
 ```
+
+### Free pools
+
+The proxy routes across **pools** of `:free` models. Every pool gets the same
+guard, the same cross-pool retry rounds, the same `/ping` probe and its own
+sticky "last good" model; adding a pool does not add a second provider row in
+DSH.
+
+| Pool | Mounted when | Catalogue | Default chain |
+|---|---|---|---|
+| `numes` | a Numes key resolves | `GET {NUMES_UPSTREAM}/models`, `:free` rows | the nine published Numes `:free` ids |
+| `openrouter` | an OpenRouter key resolves | `GET https://openrouter.ai/api/v1/models`, `:free` rows | `meta/muse-ember-1.1:free` |
+
+The OpenRouter pool is **off unless a key resolves** (`NUMES_OPENROUTER_KEY`,
+then `OPENROUTER_API_KEY` in the environment, then `refs.OPENROUTER_API_KEY`
+in `$DSH_HOME/.credentials.yaml`). `NUMES_OPENROUTER_DISABLED=1` keeps it off
+even when a key is stored.
+
+Requests route Numes-first, then OpenRouter, with each pool's last good model
+hoisted to the front of its own segment. Naming a pool-qualified model (for
+example `meta/muse-ember-1.1:free`) pins that request to its pool, which is
+what the Settings tab's **Pin** button uses.
+
+Some free endpoints refuse to disable reasoning and cost thinking tokens
+against `max_tokens`; the pool can therefore state an effort to send when the
+caller names none (`NUMES_OPENROUTER_REASONING`, default `medium`). An explicit
+`reasoning`/`reasoning_effort` from the caller is never overwritten.
 
 ## ⚙️ Settings tab in the DSH Web UI
 
@@ -111,10 +141,11 @@ The bundle ships a **client plugin** (`client.js`, declared through `dsh.client`
 | Panel block | What it shows |
 |---|---|
 | Header | Online/offline badge driven by the proxy's `/status` |
-| Stats | Models discovered, successes, failovers, retries |
+| Stats | Models discovered, pools mounted, successes, failovers, retries |
 | Routing | Upstream, listen address, active guard, discovery time, last good model, retry backoff ladder |
-| Free models | Every live `:free` id with a **Pin** button that forces the proxy's sticky model |
-| Actions | Refresh, copy install command, copy proxy command, copy base URL |
+| Free pools | One block per pool (label, `$0` count, pinned flag, upstream) listing every live `:free` id with a **Pin** button and the last probe latency |
+| Ping | **Ping** per pool or **Ping all free models**, then per-model latency or the failure status, with the answered/total summary |
+| Actions | Refresh, ping, copy install command, copy proxy command, copy base URL |
 | Meta | Last check time, auto-refresh cadence, zero-cost guarantee, error detail when the proxy is down |
 
 It refreshes every 5 seconds and reads the proxy directly from the page — which is why the proxy sends CORS headers for **loopback** clients. A foreign origin gets no `Access-Control-Allow-Origin` at all, and `OPTIONS` preflights from it are refused with 403, so a website you happen to visit cannot drive your local proxy or burn the free quota. When the proxy is not running the panel still renders and shows an explicit offline state with the command needed to start it.
@@ -141,24 +172,38 @@ It refreshes every 5 seconds and reads the proxy directly from the page — whic
 | `NUMES_PROXY_PING_TIMEOUT_MS` | `60000` | `GET /ping` per-model deadline |
 | `NUMES_PROXY_PING_CONCURRENCY` | `4` | `GET /ping` parallel probes (clamped to 32) |
 | `NUMES_PROXY_PING_MAX_MODELS` | `40` | Max models probed per `/ping` call |
-| `NUMES_UPSTREAM` | `https://api.numes.ai/api/v1` | Upstream base URL |
+| `NUMES_UPSTREAM` | `https://api.numes.ai/api/v1` | Numes upstream base URL |
+| `NUMES_OPENROUTER_KEY` | *(none)* | OpenRouter key; also read as `OPENROUTER_API_KEY` / `refs.OPENROUTER_API_KEY`. No key = pool off |
+| `NUMES_OPENROUTER_DISABLED` | *(unset)* | `1` keeps the OpenRouter pool off even with a stored key |
+| `NUMES_OPENROUTER_UPSTREAM` | `https://openrouter.ai/api/v1` | OpenRouter upstream base URL |
+| `NUMES_OPENROUTER_CHAIN` | *(auto)* | Pin the OpenRouter `:free` order (default `meta/muse-ember-1.1:free`) |
+| `NUMES_OPENROUTER_REASONING` | `medium` | Effort sent when the caller names none; empty string disables |
 
 ## 🎯 Try it
 
 ```bash
-# what's the proxy up to?
-curl http://127.0.0.1:8787/status | jq .free,.retry
+# what's the proxy up to?  (free.pools carries one row per catalogue)
+curl http://127.0.0.1:8787/status | jq '.free.pools,.retry'
 
-# which free models actually answer, right now?
+# which free models actually answer, right now?  (both pools)
 curl http://127.0.0.1:8787/ping | jq '.responded, .failed'
+
+# …or just the OpenRouter pool
+curl 'http://127.0.0.1:8787/ping?pool=openrouter' | jq '.results'
 
 # a real free request
 curl http://127.0.0.1:8787/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"auto","max_tokens":1500,"reasoning":{"effort":"none"},
+  -d '{"model":"auto","max_tokens":1500,
        "messages":[{"role":"user","content":"Say PONG"}]}'
-# → X-Numes-Free-Model: <which model answered>   X-Numes-Free-Round: 1
-#   usage.cost: 0
+# → X-Numes-Free-Model: <which model answered>   X-Numes-Free-Pool: openrouter
+#   X-Numes-Free-Round: 1   usage.cost: 0
+
+# pin one request to the OpenRouter free model
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"meta/muse-ember-1.1:free","max_tokens":1500,
+       "messages":[{"role":"user","content":"Say PONG"}]}'
 ```
 
 ## ⚠️ Honest limits
@@ -167,6 +212,8 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - **`$0` ≠ instant.** The free pool measured 50–85s to first token (short pings: ~3–8s). Set a generous `max_tokens` (1500+) — reasoning tokens eat the budget, and `max_tokens: 40` yields an empty answer with `finish_reason: "length"`.
 - **`$0` ≠ private.** Providers declare their own data policies; read them before sending secrets. The proxy itself never logs your key or prompts.
 - **The free catalogue shrinks.** On 27 Nov 2026 eight of the nine listed models answered (slowest 75s); by 5 Dec 2026 `GET /models` carried only **two** `:free` ids, and both answered in ~2.2s — the other eight now fail in about a second with `503 no provider` or `404 no endpoints`. `GET /ping` tells you which is which; its `suggestedChain` field is the latency-ranked order to paste into `NUMES_CHAIN` if you want to route that way.
+- **A mandatory-reasoning free model still thinks.** `meta/muse-ember-1.1:free` refuses `reasoning.effort: "none"` with `400 Reasoning is mandatory for this endpoint`, and its thinking tokens are charged against `max_tokens`. Leave the default `medium` effort and a generous `max_tokens`; a 64-token cap yields an empty `content` with `finish_reason: "length"`.
+- **OpenRouter can refuse the whole IP.** On 10 Dec 2026 `openrouter.ai` (site and API, keyed or not) answered `403 Access denied by security policy` from this machine for a while, so the pool's discovery found nothing. The pool then keeps its configured chain, `GET /ping` shows the `403`, and the Numes pool keeps serving — one blocked pool does not take the other down.
 - **Not a Numes or DeepSeek product.** Independent glue, verified on DSH Desktop 0.2.2-rc.3 with a USD key on 17 Nov 2026. DSH rc.4/rc.5 only change server-side search and bug fixes, not the provider setup this repo documents.
 
 ## 🖼️ Visual tour
@@ -216,7 +263,7 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which ve
 - each config lists only `:free` Numes ids;
 - the source still contains the guard, `max_price`, backoff, `Retry-After`, discovery, and fatal-abort code the README advertises;
 - the **root `package.json`** exports `./plugin` (`tools/dsh-plugin.mjs`), `cordis.patch.yml` mounts `numes-deepseek-harness/plugin` non-destructively (without clobbering `llm-pi-ai`), and `.dsh-plugin/manifest.json` + entry files resolve cleanly;
-- **46 integration tests** (`tests/*.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), CORS origin rules, mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, `Retry-After` rounds, same-model 429 retries with the configured backoff, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, `tools/merge-providers.mjs` YAML preservation, and `tools/dsh-plugin.mjs` dynamic catalogue sync (`$0 · N live` badges, `llm/models-updated` events, tool-call repair, SSE chunking, and embedded proxy lifecycle).
+- **53 integration tests** (`tests/*.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, `?pool=` narrowing, and log hygiene), CORS origin rules, mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, cross-pool failover, `Retry-After` rounds, same-model 429 retries with the configured backoff, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, the second pool's `max_price` merge and reasoning default, `tools/merge-providers.mjs` YAML preservation, and `tools/dsh-plugin.mjs` dynamic catalogue sync (`$0 · N live` badges, cross-pool catalog entries, `llm/models-updated` events, tool-call repair, SSE chunking, and embedded proxy lifecycle).
 
 Run the same checks locally:
 

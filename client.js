@@ -184,10 +184,10 @@ window.__ModuleLoader__.load({
           style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '6px' },
         },
           h('div', {},
-            h('h1', { style: { margin: 0, fontSize: '22px', fontWeight: 650 } }, 'Numes Free Models Proxy'),
+            h('h1', { style: { margin: 0, fontSize: '22px', fontWeight: 650 } }, 'Free Model Pools'),
             h('p', {
               style: { margin: '6px 0 0', color: 'var(--dsw-alias-text-secondary, #6b7280)', fontSize: '13px' },
-            }, 'Zero-cost :free routing, live discovery, and smart failover.'),
+            }, 'Zero-cost :free routing across Numes and OpenRouter, live discovery, and smart failover.'),
           ),
           h(Badge, { tone: healthy ? 'success' : 'danger' },
             healthy ? '● Proxy online' : '● Proxy offline'),
@@ -198,6 +198,7 @@ window.__ModuleLoader__.load({
             style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '12px' },
           },
             h(Stat, { label: 'Models', value: healthy ? (data.free?.models?.length ?? '—') : '—' }),
+            h(Stat, { label: 'Pools', value: healthy ? pools.length : '—' }),
             h(Stat, { label: 'Successes', value: data.stats?.successes ?? '—' }),
             h(Stat, { label: 'Failovers', value: data.stats?.failovers ?? '—' }),
             h(Stat, { label: 'Retries', value: data.stats?.retries ?? '—' }),
@@ -335,6 +336,16 @@ window.__ModuleLoader__.load({
         h('div', { style: { fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--dsw-alias-text-secondary, #6b7280)' } }, label),
         h('div', { style: { fontSize: '20px', fontWeight: 650, marginTop: '2px' } }, String(value)),
       );
+    }
+
+    /**
+     * One-line verdict for a model row under a ping result: silence before the
+     * first probe, then either the measured latency or the failure status.
+     */
+    function describePing(row) {
+      if (!row) return '';
+      if (row.ok) return `· ${row.latencyMs} ms`;
+      return `· ${row.status ? `HTTP ${row.status}` : 'no answer'}`;
     }
 
     return {
