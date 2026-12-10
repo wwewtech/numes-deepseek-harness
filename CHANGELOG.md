@@ -2,6 +2,13 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [1.6.4] — 2026-12-11
+
+### Changed
+
+- **The Settings tab shows pools, not one flat list.** The panel is now "Free Model Pools": a Pools stat, one block per mounted pool (label, `$0` count, pinned flag, upstream) and a per-model ping verdict (latency or failure status), with **Ping** per pool or **Ping all free models**. Matches the `?pool=` parameter the proxy accepts.
+- **README documents the cross-pool model.** The architecture diagram shows both upstreams, a "Free pools" table covers when each pool mounts, and the routing rule (Numes first, per-pool sticky `lastGood`) plus the five `NUMES_OPENROUTER_*` variables are listed.
+
 ## [1.6.3] — 2026-12-10
 
 ### Added
