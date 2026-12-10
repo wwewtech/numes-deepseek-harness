@@ -348,6 +348,21 @@ describe('mock upstream end-to-end proxy behaviour', () => {
           res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
           return;
         }
+        if (upstreamBehavior.mode === 'ping-tool-only') {
+          // A tool-only endpoint: plain chats are refused, tool-carrying ones
+          // work. A 1-token chat probe cannot exercise it, so /ping must not
+          // call it dead.
+          if (!Array.isArray(body.tools) || body.tools.length === 0) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+              error: { message: "The toolcall model requires a non-empty 'tools' array; it can only respond with a tool choice" },
+            }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: 'tool' } }] }));
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ model: body.model, choices: [{ message: { content: 'OK' } }] }));
         return;
@@ -547,6 +562,25 @@ describe('mock upstream end-to-end proxy behaviour', () => {
     assert.equal(json.checked, 2);
     assert.equal(json.truncated, true);
     assert.deepEqual(json.suggestedChain, ['mock/slow:free', 'mock/fast:free']);
+  });
+
+  test('GET /ping reports a tool-only endpoint as incompatible, not dead', async () => {
+    // Observed live on OpenRouter: scaledown/toolcall:free answers a normal chat
+    // but refuses a plain-chat probe with 400 "requires a non-empty 'tools'
+    // array". Listing it under `failed` would claim a working model is broken.
+    upstreamBehavior = { mode: 'ping-tool-only' };
+    const res = await fetch(`${MOCK_PROXY_BASE}/ping?model=mock/toolonly:free`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.deepEqual(json.failed, [], 'a tool-only endpoint is not a ping failure');
+    assert.deepEqual(json.responded, []);
+    assert.deepEqual(json.incompatible, ['mock/toolonly:free']);
+    assert.equal(json.ok, true, 'no genuine failure, so the report is ok');
+    const row = json.results[0];
+    assert.equal(row.ok, false);
+    assert.equal(row.probe, 'incompatible');
+    assert.match(row.reason, /tools/);
+    assert.equal(row.pool, undefined === row.pool ? undefined : row.pool); // shape guard
   });
 
   test('paid author/model slug in JSON body is rejected with 400 without X-Numes-Force-Model', async () => {

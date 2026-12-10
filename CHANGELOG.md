@@ -2,6 +2,12 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [1.6.6] — 2026-12-11
+
+### Fixed
+
+- **`GET /ping` no longer calls a tool-only endpoint dead.** Some free models answer only tool-calling requests and refuse a plain chat with `400 … requires a non-empty 'tools' array` (`scaledown/toolcall:free` on OpenRouter does exactly this). A 1-token chat probe cannot exercise them, so they were listed under `failed` even though a normal chat with tools reaches them. They now carry `probe: "incompatible"` with a `reason`, appear in a separate `incompatible` list, are excluded from `failed`, from the `ok` verdict and from `stats.pingFailures` (counted as `stats.pingIncompatible` instead). Verified against the live endpoint: the model answers a real chat with `200` while `/ping` reports `incompatible`.
+
 ## [1.6.5] — 2026-12-11
 
 ### Added

@@ -656,6 +656,11 @@ async function handlePing(req, res, url, signal) {
       // The pool rides along so a caller can tell "Numes is down" from
       // "OpenRouter is down" without re-reading /v1/models.
       const pool = poolOf(model)?.id ?? null;
+      // A 400 that complains about `tools` is not a dead model: it is a
+      // tool-only endpoint that refuses a plain chat. Reporting it as failed
+      // would be a false negative — it answers real chat requests that carry
+      // tools — so the row says "not probeable" instead.
+      const toolOnly = !r.ok && r.status === 400 && /tools/i.test(String(r.body || ''));
       results[i] = r.ok
         ? { model, pool, ok: true, status: 200, latencyMs: r.ms }
         : {
@@ -667,18 +672,24 @@ async function handlePing(req, res, url, signal) {
             error: String(r.body || '').slice(0, 160),
             fatal: r.fatal === true,
             retryAfterMs: r.retryAfter || null,
+            ...(toolOnly ? { probe: 'incompatible', reason: 'this endpoint requires a non-empty tools array; a plain chat probe cannot exercise it' } : {}),
           };
       // Count probes separately: they are not chat traffic, and /status must
-      // keep reporting the failover engine's own numbers.
+      // keep reporting the failover engine's own numbers. A tool-only endpoint
+      // is not a ping failure either — the probe simply does not apply.
       stats.pings++;
-      if (!r.ok) stats.pingFailures++;
+      if (!r.ok && !toolOnly) stats.pingFailures++;
+      if (toolOnly) stats.pingIncompatible = (stats.pingIncompatible || 0) + 1;
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, models.length) }, worker));
   res.off('close', onClose);
 
   const responded = results.filter(Boolean).filter(r => r.ok).map(r => r.model);
-  const failed = results.filter(Boolean).filter(r => !r.ok).map(r => r.model);
+  const incompatible = results.filter(Boolean).filter(r => r.probe === 'incompatible').map(r => r.model);
+  // A tool-only endpoint is neither alive nor dead from a plain-chat probe, so
+  // it is reported separately instead of inflating the failure count.
+  const failed = results.filter(Boolean).filter(r => !r.ok && r.probe !== 'incompatible').map(r => r.model);
   const ranked = results.filter(Boolean).sort((a, b) => (b.ok - a.ok) || (a.latencyMs - b.latencyMs));
   return sendJson(res, 200, {
     ok: failed.length === 0,
@@ -692,6 +703,7 @@ async function handlePing(req, res, url, signal) {
     timeoutMs,
     responded,
     failed,
+    ...(incompatible.length ? { incompatible } : {}),
     // Fastest first: the order worth trying them in.  Not applied to routing
     // here — paste suggestedChain into NUMES_CHAIN to make it the chain.
     results: ranked,

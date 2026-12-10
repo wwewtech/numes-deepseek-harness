@@ -183,6 +183,26 @@ The response always carries HTTP 200 — the report is the answer, not the statu
 
 This is a health check, not a load test: four probes at a time on a free key is a modest load, and each probe costs nothing because it delivers one token of output.
 
+### Tool-only endpoints are not dead
+
+A few free models answer only tool-calling requests — `scaledown/toolcall:free` on OpenRouter is one — and refuse a plain chat with `400 The toolcall model requires a non-empty 'tools' array`. A 1-token chat probe cannot exercise those, so reporting them under `failed` would claim a working model is broken. They are listed separately instead:
+
+```json
+{
+  "ok": true,
+  "responded": ["deepseek/deepseek-v4.1-flash:free"],
+  "failed": [],
+  "incompatible": ["scaledown/toolcall:free"],
+  "results": [
+    { "model": "scaledown/toolcall:free", "ok": false, "status": 400,
+      "probe": "incompatible",
+      "reason": "this endpoint requires a non-empty tools array; a plain chat probe cannot exercise it" }
+  ]
+}
+```
+
+`ok` ignores them, the failure counter does not count them, and a real chat request with `tools` still routes to them normally. `NUMES_PROXY_PING_MAX_MODELS` and `?model=` work unchanged.
+
 ## Behaviour worth knowing
 
 - **Empty answer with a small output cap.** The free models reason by default and reasoning tokens count toward `max_tokens`. With `max_tokens: 40` a reply came back as `finish_reason: "length"` with empty `content` and 40 reasoning tokens. Use a generous cap (1500+), or send `reasoning: {"effort": "none"}`, which produced `PONG` with 0 reasoning tokens in testing.
