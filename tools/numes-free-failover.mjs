@@ -263,6 +263,10 @@ export function createProxy(options = {}) {
     discoveredMeta: new Map(),
     armsFreePriceCap: true,
     reasoningEffort: null,
+    // Numes answers 401 for a bad key and 402 for an empty balance: neither
+    // fixes itself by waiting, so those stop the rounds. 403 means "forbidden"
+    // on the account itself and is treated the same way here.
+    fatalStatuses: [401, 402, 403],
     headers: () => ({}),
   });
   if (OPENROUTER_KEY) {
@@ -282,6 +286,12 @@ export function createProxy(options = {}) {
       // to a gateway that would reject an unknown `provider` object.
       armsFreePriceCap: true,
       reasoningEffort: OPENROUTER_REASONING === '' ? null : OPENROUTER_REASONING,
+      // Only 401 (bad key) and 402 (out of credit) are final on OpenRouter.
+      // Its 403 is `Access denied by security policy` from the edge: Cloudflare
+      // refuses one minute and serves the next, so treating it as fatal threw
+      // away a request the same model answered seconds later. On a `$0` route
+      // a retry costs nothing, so 403 joins the retryable set here.
+      fatalStatuses: [401, 402],
       // Attribution headers OpenRouter publishes for app rankings; they carry
       // no secrets and identify the harness, not the user.
       headers: () => ({
@@ -517,7 +527,9 @@ export function createProxy(options = {}) {
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        const fatal = res.status === 401 || res.status === 402 || res.status === 403;
+        // "Fatal" is a per-pool question: 403 ends a Numes account but is a
+        // transient edge refusal on OpenRouter, so each pool states its own set.
+        const fatal = pool.fatalStatuses.includes(res.status);
         // 429 rate_limited and 503 service_unavailable can carry Retry-After:
         // the platform's own "wait this long" hint, in seconds or as a date.
         const retryAfter = parseRetryAfter(res.headers.get('retry-after'));

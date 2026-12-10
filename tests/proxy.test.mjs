@@ -942,11 +942,18 @@ describe('second free pool (OpenRouter) shares the guard, ping and retry engine'
   let numesUpstream;
   let orProxy;
   let orBodies = [];
+  let orFlaky403 = false;
+  let numesFatal403 = false;
 
   before(async () => {
     // The Numes side of this suite is a mock that is simply down (503): the
     // point is the walk across the pool boundary, not Numes itself.
     numesUpstream = http.createServer((req, res) => {
+      if (numesFatal403) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'forbidden' } }));
+        return;
+      }
       res.writeHead(503, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'no provider' } }));
     });
@@ -968,6 +975,15 @@ describe('second free pool (OpenRouter) shares the guard, ping and retry engine'
         for await (const c of req) chunks.push(c);
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         orBodies.push(body);
+        // Simulates the real edge behaviour seen on 10 Dec 2026: Cloudflare
+        // refuses one request with `403 Access denied by security policy` and
+        // serves the next from the same model.
+        if (orFlaky403) {
+          orFlaky403 = false;
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Access denied by security policy.' }));
+          return;
+        }
         if (body.model !== 'meta/muse-ember-1.1:free') {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message: 'no endpoints' } }));
@@ -1122,5 +1138,45 @@ describe('second free pool (OpenRouter) shares the guard, ping and retry engine'
     });
     assert.equal(res.status, 400);
     assert.equal(orBodies.length, 0);
+  });
+
+  test('a transient OpenRouter 403 is retried, not treated as a dead key', async () => {
+    // Observed live on 10 Dec 2026: Cloudflare answered `403 Access denied by
+    // security policy` for one request and served the next. The rounds used to
+    // stop on that status because Numes uses 403 for "forbidden account", which
+    // threw away a request the same model answered seconds later.
+    orBodies = [];
+    orFlaky403 = true;
+    const res = await fetch(`${OR_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Numes-Chain': 'meta/muse-ember-1.1:free',
+      },
+      body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-numes-free-pool'), 'openrouter');
+    assert.ok(Number(res.headers.get('x-numes-free-attempts')) >= 2, 'the 403 must be retried, not fatal');
+    assert.ok(orBodies.length >= 2, 'the upstream is contacted again after the refusal');
+  });
+
+  test('a Numes 403 still stops the rounds: on that pool it means a forbidden account', async () => {
+    // The per-pool split only helps if the original behaviour survives: the
+    // same status that OpenRouter retries must still end a Numes request.
+    const prev = numesFatal403;
+    numesFatal403 = true;
+    try {
+      const res = await fetch(`${OR_PROXY_BASE}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Numes-Chain': 'test/only-numes:free' },
+        body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.equal(res.status, 403);
+      // 1 attempt: the fatal status ends the rounds instead of walking on.
+      assert.equal(res.headers.get('x-numes-free-attempts'), null);
+    } finally {
+      numesFatal403 = prev;
+    }
   });
 });
