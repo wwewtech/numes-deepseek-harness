@@ -13,3 +13,7 @@ To report an accidental secret in this repo, **revoke that key immediately** at 
 ## Trusting endpoints
 
 Numes is a marketplace. Its provider may handle your prompts. Consult [their data policies](https://numes.ai/docs/privacy/provider-data-policies). Read routing rules and price metadata before passing sensitive instructions, company code or production credentials. Free zero-token-price endpoints are not a privacy guarantee.
+
+## The local proxy listens on loopback only
+
+`tools/numes-free-failover.mjs` binds `127.0.0.1`, so other machines cannot reach it. It does answer browser requests from loopback origins, because the DSH Settings tab reads it directly from the page: `Access-Control-Allow-Origin` is sent only for `http://127.0.0.1[:port]`, `http://localhost[:port]` and `http://[::1][:port]`. Any other origin gets no CORS grant and is refused at preflight (`403`), so an arbitrary website cannot use your proxy or spend your free quota. Cross-origin `POST` is not permitted at all; the DSH panel only issues `GET`s. Only `GET`, `OPTIONS` and loopback-exposed headers are advertised.

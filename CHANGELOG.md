@@ -2,6 +2,17 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- **The proxy no longer reflects an arbitrary `Origin`.** `Access-Control-Allow-Origin` is sent only for loopback origins (`http://127.0.0.1[:port]`, `http://localhost[:port]`, `http://[::1][:port]`); anything else gets no grant and is refused at preflight with `403`. Previously `req.headers.origin` was reflected verbatim, so any website a user visited could read `/status` and drive `POST /v1/chat/completions` through the local proxy — spending the free quota from a page the user merely opened. Cross-origin `POST` is no longer advertised; the Settings tab only needs `GET`.
+
+### Added
+
+- **Release artifacts** — a tag-triggered `release.yml` now attaches a `numes-deepseek-harness-<tag>.tar.gz` plus `SHA256SUMS` to the GitHub release. Every previous release had zero assets.
+- **CI matrix** — the workflow now runs on Node 18, 20 and 22, matching `engines.node >=18` instead of only testing the middle of the range.
+
 ## [1.6.0] — 2026-12-08
 
 ### Added

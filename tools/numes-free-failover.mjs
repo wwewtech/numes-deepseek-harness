@@ -487,20 +487,29 @@ const server = http.createServer(async (req, res) => {
     }
   });
 
-  // CORS: the DSH Settings tab (and any other browser client on loopback)
-  // calls /health, /status and /v1/models straight from the page. The proxy
-  // binds 127.0.0.1 only, so a permissive loopback origin is safe here and
-  // avoids a preflight failure that would otherwise show "Failed to fetch".
-  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
-  res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Numes-Force-Model, X-Numes-Chain, X-Numes-Max-Rounds',
-  );
-  res.setHeader('Access-Control-Max-Age', '600');
+  // CORS: the DSH Settings tab calls /health, /status and /v1/models straight
+  // from the page, so those GETs are readable.  The origin is NOT reflected
+  // blindly: any website you visit could otherwise drive this proxy and burn
+  // the free quota.  Only loopback origins are allowed, and state-changing
+  // POSTs are not exposed cross-origin at all.
+  const ALLOWED_ORIGIN = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/;
+  const requestOrigin = req.headers.origin;
+  const originAllowed = typeof requestOrigin === 'string' && ALLOWED_ORIGIN.test(requestOrigin);
+  if (originAllowed) {
+    res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Numes-Force-Model, X-Numes-Chain, X-Numes-Max-Rounds',
+    );
+    res.setHeader('Access-Control-Max-Age', '600');
+  } else if (requestOrigin) {
+    log(`cors: refused foreign origin ${requestOrigin}`);
+  }
   if (req.method === 'OPTIONS') {
-    res.writeHead(204);
+    // A preflight must not invite a foreign page to POST chats through us.
+    res.writeHead(originAllowed ? 204 : 403);
     res.end();
     return;
   }

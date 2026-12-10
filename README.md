@@ -116,7 +116,7 @@ The bundle ships a **client plugin** (`client.js`, declared through `dsh.client`
 | Actions | Refresh, copy install command, copy proxy command, copy base URL |
 | Meta | Last check time, auto-refresh cadence, zero-cost guarantee, error detail when the proxy is down |
 
-It refreshes every 5 seconds and reads the proxy directly from the page — which is why the proxy now sends CORS headers for loopback clients. When the proxy is not running the panel still renders and shows an explicit offline state with the command needed to start it.
+It refreshes every 5 seconds and reads the proxy directly from the page — which is why the proxy sends CORS headers for **loopback** clients. A foreign origin gets no `Access-Control-Allow-Origin` at all, and `OPTIONS` preflights from it are refused with 403, so a website you happen to visit cannot drive your local proxy or burn the free quota. When the proxy is not running the panel still renders and shows an explicit offline state with the command needed to start it.
 
 > The Loader row uses the **bare package specifier** (`name: "numes-deepseek-harness"`) deliberately: DSH's client-modules resolves `dsh.client` through `exactPackageSpecifier()`, which rejects subpath rows, so a `numes-deepseek-harness/plugin` row would never be scanned and the tab would silently not appear. Because the row is also the Host plugin row, the package root (`index.mjs`) re-exports `apply`, `name`, and `inject`.
 
@@ -213,7 +213,7 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which ve
 - each config lists only `:free` Numes ids;
 - the source still contains the guard, `max_price`, backoff, `Retry-After`, discovery, and fatal-abort code the README advertises;
 - the **root `package.json`** exports `./plugin` (`tools/dsh-plugin.mjs`), `cordis.patch.yml` mounts `numes-deepseek-harness/plugin` non-destructively (without clobbering `llm-pi-ai`), and `.dsh-plugin/manifest.json` + entry files resolve cleanly;
-- **31 integration tests** (`tests/proxy.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, `Retry-After` rounds, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, `tools/merge-providers.mjs` YAML preservation, and `tools/dsh-plugin.mjs` dynamic catalogue sync (`$0 · N live` badges, `llm/models-updated` events, tool-call repair, SSE chunking, and embedded proxy lifecycle).
+- **44 integration tests** (`tests/*.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), CORS origin rules, mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, `Retry-After` rounds, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, `tools/merge-providers.mjs` YAML preservation, and `tools/dsh-plugin.mjs` dynamic catalogue sync (`$0 · N live` badges, `llm/models-updated` events, tool-call repair, SSE chunking, and embedded proxy lifecycle).
 
 Run the same checks locally:
 
