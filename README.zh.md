@@ -37,6 +37,7 @@
 | 🔁 **永不放弃重试** | 所有免费模型返回 `503`？等待 `5s → 10s → 15s → 30s → 1m → 2m → 5m → 5m…` 再次遍历链。耗尽的免费池会自动恢复，无需人工干预。 |
 | 🤖 **自动发现** | 免费模型列表每 5 分钟从 `GET /models` 刷新一次。移除的报价自动退出路由；新出现的免费模型自动加入。 |
 | ⏱️ **`Retry-After` 感知** | Numes 在 `429`/`503` 时提示 "等待 2s"？代理读取提示且**绝不**等待少于平台要求的时间。 |
+| 🔁 **`429` 同模型重试** | 429 表示模型存在但免费容量正忙。默认对**同一模型**重试 10 次（`1s→2s→3s→5s→8s→13s→20s→30s→45s→60s`），而不是立刻跳到下一个模型、白白消耗另一个免费额度。 |
 | 🚫 **智能中止** | `401`/`402`/`403`（密钥失效、无余额）立即停止轮次 — 重试被拒绝的密钥纯属无效噪音。 |
 | 🔒 **付费模型防护** | 误发 `moonshotai/kimi-k3.1-pro` (付费) 而非 `...:free`？瞬间返回 `400`，流量不出本机。 |
 | 📊 **`/status` 仪表盘** | 单次请求显示防护状态、实时链、重试状态及所有计数器。 |
@@ -108,6 +109,7 @@ catalogue discovery: every 300s from GET /models
 | `NUMES_PROXY_PORT` | `8787` | 监听端口（仅 `127.0.0.1`） |
 | `NUMES_CHAIN` | *(auto)* | 固定你自己的免费模型顺序 |
 | `NUMES_PROXY_BACKOFF_MS` | `5000,…,300000` | 轮次延迟；最后一项永远重复 |
+| `NUMES_PROXY_429_BACKOFF_MS` | `1000,…,60000` | 同一模型返回 429 时的 10 次重试间隔 |
 | `NUMES_PROXY_MAX_ROUNDS` | `0` | N 轮后放弃 (`0` = 永不) |
 | `NUMES_PROXY_DISCOVERY_MS` | `300000` | 目录刷新间隔 (`0` = 关闭) |
 | `NUMES_PROXY_MAX_WAIT_MS` | `900000` | 请求总时长上限 (`0` = 关闭) |
@@ -192,7 +194,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - 每个配置仅列出 `:free` Numes id；
 - 源码仍包含 guard、`max_price`、backoff、`Retry-After`、discovery、fatal-abort 代码；
 - **根 `package.json`** 导出 `./plugin`（`tools/dsh-plugin.mjs`），`cordis.patch.yml` 非破坏性地挂载 `numes-deepseek-harness/plugin`（不覆盖 `llm-pi-ai`），且 `.dsh-plugin/manifest.json` 指向真实的入口文件且版本一致；
-- **44 个集成测试**（`tests/*.test.mjs`）覆盖防护（含 JSON 请求体中的 `author/model`）、`/health`、`/status`、`/v1/models`、链路覆盖、404/400、`GET /ping`（含 `suggestedChain` 排序、截断、参数限幅与日志脱敏）、CORS origin 规则、基于本地 mock 上游的 SSE 流式传输（`stream: true`）、流中断处理、故障转移与 `lastGood` 粘性、`Retry-After` 重试、401 致命中止、413 请求体上限、`MAX_WAIT_MS`、`tools/merge-providers.mjs` 的 YAML 缩进保留，以及 `tools/dsh-plugin.mjs` 动态目录刷新（`$0 · N live` 标签、`llm/models-updated` 事件、工具调用修复、SSE 分块解析与嵌入式代理生命周期）。
+- **46 个集成测试**（`tests/*.test.mjs`）覆盖防护（含 JSON 请求体中的 `author/model`）、`/health`、`/status`、`/v1/models`、链路覆盖、404/400、`GET /ping`（含 `suggestedChain` 排序、截断、参数限幅与日志脱敏）、CORS origin 规则、基于本地 mock 上游的 SSE 流式传输（`stream: true`）、流中断处理、故障转移与 `lastGood` 粘性、`Retry-After` 重试、同一模型 429 重试与可配置退避、401 致命中止、413 请求体上限、`MAX_WAIT_MS`、`tools/merge-providers.mjs` 的 YAML 缩进保留，以及 `tools/dsh-plugin.mjs` 动态目录刷新（`$0 · N live` 标签、`llm/models-updated` 事件、工具调用修复、SSE 分块解析与嵌入式代理生命周期）。
 
 本地运行相同检查：
 

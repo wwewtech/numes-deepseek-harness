@@ -2,6 +2,12 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/), versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **`429` no longer abandons the model that answered it.** A rate limit means the model exists and its shared free capacity is momentarily busy — switching to the next model just spends another offer's quota and usually 429s too. The proxy now retries **the same model** with ten widening gaps, `1s → 2s → 3s → 5s → 8s → 13s → 20s → 30s → 45s → 60s` (`NUMES_PROXY_429_BACKOFF_MS`, ~3 minutes end to end), before moving down the chain. A `Retry-After` hint larger than the gap always wins, the request-lifetime cap still applies, and retries are counted in `stats.rateLimited429` and reported by `/status` under `retry.rateLimit429BackoffMs`. `503` behaviour is unchanged: no capacity means move on immediately.
+
 ## [1.6.2] — 2026-12-10
 
 ### Added

@@ -37,6 +37,7 @@
 | 🔁 **Never-give-up retries** | `503` on all free models? Wait `5s → 10s → 15s → 30s → 1m → 2m → 5m → 5m…` and walk the chain again. Exhausted free pools recover without you touching anything. |
 | 🤖 **Auto-discovery** | The free-model list refreshes from `GET /models` every 5 minutes. A removed offer drops out of routing; a newly-free model joins automatically. |
 | ⏱️ **`Retry-After` aware** | Numes says "wait 2s" on `429`/`503`? The proxy reads the hint and never waits *less* than the platform asked. |
+| 🔁 **`429` stays on the same model** | A `429` means the model exists but its free capacity is busy. Instead of hopping to the next model and burning another free offer, the proxy retries **the same one** ten times by default (`1s→2s→3s→5s→8s→13s→20s→30s→45s→60s`). |
 | 🚫 **Smart abort** | `401`/`402`/`403` (dead key, no funds) stop the rounds immediately — retrying a rejected key is pointless noise. |
 | 🔒 **Paid-model guard** | Send `moonshotai/kimi-k3.1-pro` (paid) instead of `...:free`? Instant `400` before any traffic leaves your machine. |
 | 📊 **`/status` dashboard** | One request shows the guard, the live chain, the retry state, and every counter. |
@@ -127,6 +128,7 @@ It refreshes every 5 seconds and reads the proxy directly from the page — whic
 | `NUMES_PROXY_PORT` | `8787` | Listen port (`127.0.0.1` only) |
 | `NUMES_CHAIN` | *(auto)* | Pin your own free-model order |
 | `NUMES_PROXY_BACKOFF_MS` | `5000,…,300000` | Round delays; last repeats forever |
+| `NUMES_PROXY_429_BACKOFF_MS` | `1000,…,60000` | 10 same-model retries when a model returns 429 |
 | `NUMES_PROXY_MAX_ROUNDS` | `0` | Give up after N rounds (`0` = never) |
 | `NUMES_PROXY_DISCOVERY_MS` | `300000` | Catalogue refresh interval (`0` = off) |
 | `NUMES_PROXY_MAX_WAIT_MS` | `900000` | Total request lifetime cap (`0` = off) |
@@ -213,7 +215,7 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which ve
 - each config lists only `:free` Numes ids;
 - the source still contains the guard, `max_price`, backoff, `Retry-After`, discovery, and fatal-abort code the README advertises;
 - the **root `package.json`** exports `./plugin` (`tools/dsh-plugin.mjs`), `cordis.patch.yml` mounts `numes-deepseek-harness/plugin` non-destructively (without clobbering `llm-pi-ai`), and `.dsh-plugin/manifest.json` + entry files resolve cleanly;
-- **44 integration tests** (`tests/*.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), CORS origin rules, mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, `Retry-After` rounds, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, `tools/merge-providers.mjs` YAML preservation, and `tools/dsh-plugin.mjs` dynamic catalogue sync (`$0 · N live` badges, `llm/models-updated` events, tool-call repair, SSE chunking, and embedded proxy lifecycle).
+- **46 integration tests** (`tests/*.test.mjs`) covering the guard (including `author/model` slugs in JSON), `/health`, `/status`, `/v1/models`, chain override, unknown routes, bad JSON, the `/ping` surface (including `suggestedChain` ordering, truncation, `?concurrency`/`?timeout` clamping, and log hygiene), CORS origin rules, mock-upstream end-to-end checks for SSE streaming (`stream: true`), mid-stream client abort, failover + `lastGood` stickiness, `Retry-After` rounds, same-model 429 retries with the configured backoff, `401` fatal abort, `413` body limits, `MAX_WAIT_MS`, `tools/merge-providers.mjs` YAML preservation, and `tools/dsh-plugin.mjs` dynamic catalogue sync (`$0 · N live` badges, `llm/models-updated` events, tool-call repair, SSE chunking, and embedded proxy lifecycle).
 
 Run the same checks locally:
 

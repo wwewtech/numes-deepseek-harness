@@ -318,6 +318,11 @@ describe('mock upstream end-to-end proxy behaviour', () => {
           res.end(JSON.stringify({ error: { message: 'invalid credentials' } }));
           return;
         }
+        if (upstreamBehavior.mode === 'always-429') {
+          res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '0.05' });
+          res.end(JSON.stringify({ error: { message: 'rate limited' } }));
+          return;
+        }
         if (upstreamBehavior.mode === 'always-503') {
           res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '5' });
           res.end(JSON.stringify({ error: { message: 'no provider' } }));
@@ -356,6 +361,7 @@ describe('mock upstream end-to-end proxy behaviour', () => {
         NUMES_UPSTREAM: `http://${HOST}:${mockPort}`,
         NUMES_PROXY_BACKOFF_MS: '50,50',
         NUMES_PROXY_MIN_BACKOFF_MS: '20',
+        NUMES_PROXY_429_BACKOFF_MS: '20,20,20',
         NUMES_PROXY_MAX_WAIT_MS: '450',
         NUMES_PROXY_MAX_BODY_BYTES: '1024',
         NUMES_PROXY_PING_MAX_MODELS: '2',
@@ -445,7 +451,7 @@ describe('mock upstream end-to-end proxy behaviour', () => {
     assert.ok(sse.includes('data: [DONE]'));
   });
 
-  test('retry rounds recover on round 2 after 429 Retry-After', async () => {
+  test('429 is retried on the same model before spending the next one', async () => {
     capturedModels = [];
     upstreamBehavior = { mode: 'retry-round' };
     const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
@@ -454,8 +460,42 @@ describe('mock upstream end-to-end proxy behaviour', () => {
       body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: 'retry' }] }),
     });
     assert.equal(res.status, 200);
-    assert.equal(res.headers.get('x-numes-free-round'), '2');
+    // The mock 429s twice, then succeeds. That now happens inside round 1 on a
+    // single model: a 429 means "busy", not "gone", so switching models would
+    // just burn another free offer.
+    assert.equal(res.headers.get('x-numes-free-round'), '1');
     assert.equal(res.headers.get('x-numes-free-attempts'), '3');
+    assert.equal(new Set(capturedModels).size, 1, 'should stay on one model across 429 retries');
+  });
+
+  test('a persistent 429 exhausts the same-model budget, then fails over', async () => {
+    capturedModels = [];
+    upstreamBehavior = { mode: 'always-429' };
+    const res = await fetch(`${MOCK_PROXY_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'numes-free-auto', messages: [{ role: 'user', content: '429' }] }),
+    });
+    // Every model 429s forever; the request must still respect MAX_WAIT_MS and
+    // give a 429 answer rather than hanging.
+    assert.equal(res.status, 429);
+    const perModel = capturedModels.reduce((acc, m) => ({ ...acc, [m]: (acc[m] || 0) + 1 }), {});
+    const first = capturedModels[0];
+    // 1 initial try + 3 configured retries before the proxy moves on. Round-level
+    // retries may add more later, so this is a lower bound, not an equality.
+    assert.ok(
+      perModel[first] >= 4,
+      `expected at least 1 try + 3 same-model retries on ${first}, got ${perModel[first]}`,
+    );
+    // The proxy did not give up after the first 429.
+    assert.ok(capturedModels.length > Object.keys(perModel).length);
+  });
+
+  test('/status reports the 429 retry schedule actually in force', async () => {
+    const res = await fetch(`${MOCK_PROXY_BASE}/status`);
+    const json = await res.json();
+    assert.deepEqual(json.retry.rateLimit429BackoffMs, [20, 20, 20]);
+    assert.equal(typeof json.retry.rateLimited429, 'number');
   });
 
   test('401 fatal upstream error stops immediately without failover or retry', async () => {

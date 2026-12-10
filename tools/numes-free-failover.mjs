@@ -28,6 +28,9 @@
  *   NUMES_PROXY_IDLE_TIMEOUT_MS     stalled-stream watchdog, default 120000
  *   NUMES_PROXY_BACKOFF_MS          comma-separated round delays in ms;
  *                                  default "5000,10000,15000,30000,60000,120000,300000"
+ *   NUMES_PROXY_429_BACKOFF_MS       same-model retry gaps when a model answers
+ *                                  429: default "1000,2000,3000,5000,8000,
+ *                                  13000,20000,30000,45000,60000" (10 tries)
  *   NUMES_PROXY_MAX_ROUNDS          give up after N rounds (0 = never), default 0
  *   NUMES_PROXY_DISCOVERY_MS        refresh the free-model catalogue from
  *                                  GET /models every N ms; 0 disables. Default 300000.
@@ -62,6 +65,11 @@ function numEnv(name, fallback, min = 0) {
 }
 
 const DEFAULT_BACKOFF_MS = [5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000];
+// 429 is different from "no provider": the model exists and will serve again
+// once the shared free capacity frees up, so retry the *same* model a few times
+// with a widening spread before spending the next model's quota on it.
+// Ten gaps, roughly 3 minutes end to end.
+const DEFAULT_429_BACKOFF_MS = [1_000, 2_000, 3_000, 5_000, 8_000, 13_000, 20_000, 30_000, 45_000, 60_000];
 const DEFAULT_CHAIN = [
   'moonshotai/kimi-k3.1-pro:free',
   'deepseek/deepseek-v4.1-flash:free',
@@ -136,6 +144,10 @@ export function createProxy(options = {}) {
   const MAX_ROUNDS = numEnv('NUMES_PROXY_MAX_ROUNDS', 0, 0);
   const DISCOVERY_MS = options.discoveryMs !== undefined ? options.discoveryMs : numEnv('NUMES_PROXY_DISCOVERY_MS', 300_000, 0);
   const MIN_BACKOFF_MS = numEnv('NUMES_PROXY_MIN_BACKOFF_MS', 1_000, 0);
+  const RATE_LIMIT_BACKOFF_MS = (process.env.NUMES_PROXY_429_BACKOFF_MS || DEFAULT_429_BACKOFF_MS.join(','))
+    .split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n >= 0);
+  // How many times the SAME model is retried on 429 before moving on.
+  const MAX_429_RETRIES = RATE_LIMIT_BACKOFF_MS.length;
   // Never keep a request hanging past this, whatever the backoff table or
   // Retry-After hints say: a caller (DSH) with its own idle timeout otherwise
   // drops the connection while the proxy is still "about to retry".
@@ -157,7 +169,7 @@ export function createProxy(options = {}) {
   const stats = {
     started: new Date().toISOString(),
     attempts: 0, successes: 0, failovers: 0, failures: 0,
-    rounds: 0, retries: 0, lastError: null,
+    rounds: 0, retries: 0, rateLimited429: 0, lastError: null,
     pings: 0, pingFailures: 0,
   };
 
@@ -536,9 +548,11 @@ const server = http.createServer(async (req, res) => {
         },
         retry: {
           backoffMs: BACKOFF_MS,
+          rateLimit429BackoffMs: RATE_LIMIT_BACKOFF_MS,
           maxRounds: MAX_ROUNDS || 'infinite',
           rounds: stats.rounds,
           retries: stats.retries,
+          rateLimited429: stats.rateLimited429,
           honourRetryAfter: true,
         },
         stats,
@@ -620,8 +634,40 @@ const server = http.createServer(async (req, res) => {
         const model = chain[i];
         stats.attempts++; totalAttempts++;
         log(`round ${round}, attempt ${i + 1}/${chain.length}: ${model}`);
-        const r = await attempt(model, parsed, clientAbort.signal, stream);
+        const r0 = await attempt(model, parsed, clientAbort.signal, stream);
         if (clientGone) return log('client disconnected; stopping rounds');
+        let r = r0;
+        // 429 is not "this model is gone": it means the model exists but its
+        // shared free capacity is busy right now. Switching models on 429 just
+        // spends another offer's quota and usually 429s too, so wait out the
+        // same model first — ten widening gaps by default, never less than the
+        // platform's own Retry-After hint, and bounded by the request lifetime.
+        for (let rl = 0; !r.ok && r.status === 429 && rl < MAX_429_RETRIES; rl++) {
+          let wait = RATE_LIMIT_BACKOFF_MS[Math.min(rl, RATE_LIMIT_BACKOFF_MS.length - 1)];
+          if (r.retryAfter && r.retryAfter > wait) {
+            wait = r.retryAfter;
+            log(`429 on ${model}: honouring upstream Retry-After of ${(wait / 1000).toFixed(0)}s`);
+          }
+          wait = Math.max(wait, MIN_BACKOFF_MS);
+          if (MAX_WAIT_MS > 0) {
+            const remaining = startedAt + MAX_WAIT_MS - Date.now();
+            if (remaining < MIN_BACKOFF_MS) {
+              log(`429 on ${model}: request lifetime budget exhausted; moving on`);
+              break;
+            }
+            if (wait > remaining) wait = remaining;
+          }
+          stats.rateLimited429++;
+          log(`429 on ${model}: retry ${rl + 1}/${MAX_429_RETRIES} in ${(wait / 1000).toFixed(1)}s`);
+          const until429 = Date.now() + wait;
+          while (Date.now() < until429) {
+            if (clientGone) return log('client disconnected during 429 backoff');
+            await sleep(Math.min(250, until429 - Date.now()));
+          }
+          stats.attempts++; totalAttempts++;
+          r = await attempt(model, parsed, clientAbort.signal, stream);
+          if (clientGone) return log('client disconnected; stopping rounds');
+        }
         if (r.ok) {
           stats.successes++;
           if (i > 0) stats.failovers++;
