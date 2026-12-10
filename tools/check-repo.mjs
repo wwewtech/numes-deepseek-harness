@@ -204,6 +204,37 @@ for (const [readme, peer] of [
 }
 note('EN/RU/ZH README cross-links present');
 
+// 8. Release tooling ------------------------------------------------------
+// The tarball used to be built into ./dist and then tarred along with ".",
+// so it embedded itself and its checksum covered a file that no longer
+// matched. Both bugs were shipped once; keep them from coming back.
+console.log('8. Release tooling');
+const releaseYml = path.join(root, '.github', 'workflows', 'release.yml');
+if (!fs.existsSync(releaseYml)) {
+  problems.push('.github/workflows/release.yml missing (releases would ship no artifacts)');
+} else {
+  const yml = fs.readFileSync(releaseYml, 'utf8');
+  if (/tar .*-czf "?dist\//.test(yml) || /mkdir -p dist/.test(yml)) {
+    problems.push('release.yml builds the tarball inside the repo; it would contain itself');
+  } else note('release.yml builds outside the tree');
+  if (!/sha256sum/.test(yml)) problems.push('release.yml does not publish a checksum');
+  if (!/release-notes\.cjs/.test(yml)) problems.push('release.yml does not derive notes from CHANGELOG');
+}
+const notesTool = path.join(root, 'tools', 'release-notes.cjs');
+if (!fs.existsSync(notesTool)) {
+  problems.push('tools/release-notes.cjs missing (release notes extraction)');
+} else {
+  try {
+    const out = execFileSync(process.execPath, [notesTool], {
+      cwd: root, stdio: 'pipe', env: { ...process.env, GITHUB_REF_NAME: 'v0.0.0-nonexistent' },
+    }).toString();
+    if (!/CHANGELOG\.md/.test(out)) problems.push('release-notes.cjs fallback message is unhelpful');
+    else note('release-notes.cjs falls back cleanly for an unknown tag');
+  } catch (err) {
+    problems.push(`release-notes.cjs failed: ${err.message}`);
+  }
+}
+
 // Report -------------------------------------------------------------------
 console.log('');
 if (problems.length) {

@@ -19,16 +19,36 @@ jobs:
 
       - name: Build release tarball
         run: |
-          mkdir -p dist
+          # Build outside the repo: writing into ./dist and then tarring "."
+          # makes the archive contain itself, and also breaks its own checksum.
+          out="$RUNNER_TEMP/dist"
+          mkdir -p "$out"
           tar --exclude=.git --exclude=.announcements.md \
-            -czf "dist/numes-deepseek-harness-${GITHUB_REF_NAME}.tar.gz" .
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+            -czf "$out/numes-deepseek-harness-${GITHUB_REF_NAME}.tar.gz" .
+          (cd "$out" && sha256sum ./*.tar.gz > SHA256SUMS)
+
+      - name: Refuse a self-referential archive
+        run: |
+          out="$RUNNER_TEMP/dist"
+          if tar -tzf "$out/numes-deepseek-harness-${GITHUB_REF_NAME}.tar.gz" | grep -qE '(^|/)dist/'; then
+            echo '::error::archive contains a dist/ directory (it embedded itself)'
+            exit 1
+          fi
+          echo "archive ok, $(tar -tzf "$out/numes-deepseek-harness-${GITHUB_REF_NAME}.tar.gz" | wc -l) entries"
+
+      - name: Release notes from CHANGELOG
+        run: node tools/release-notes.cjs > "$RUNNER_TEMP/notes.md"
 
       - name: Attach artifacts to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" dist/* --clobber || \
-            gh release create "${GITHUB_REF_NAME}" dist/* \
+          out="$RUNNER_TEMP/dist"
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "$out"/* --clobber
+            gh release edit "${GITHUB_REF_NAME}" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "${GITHUB_REF_NAME}" "$out"/* \
               --title "${GITHUB_REF_NAME}" \
-              --notes "See CHANGELOG.md for this release's notes."
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi

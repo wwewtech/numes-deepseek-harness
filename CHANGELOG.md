@@ -16,6 +16,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Integration test count in `README.md` and `README.zh.md` said 31 while the suite had grown to 44.
+- **The first v1.6.1 tarball embedded itself** (`./dist/` inside the archive, which also broke its own checksum) because `release.yml` built into a directory it then archived. The builder now writes to `$RUNNER_TEMP`, refuses to publish an archive containing `dist/`, and derives release notes from the matching CHANGELOG section via `tools/release-notes.cjs` (the initial body was the placeholder "See CHANGELOG.md…"). `check-repo.mjs` gains a release-tooling section so this cannot regress.
 
 ## [1.6.0] — 2026-12-08
 
