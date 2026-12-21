@@ -78,18 +78,28 @@ catalogue discovery: every 300s from GET /models
 
 ## 🏗️ 工作原理
 
-```mermaid
-flowchart TD
-    DSH["DSH（agent / coding session）"] -->|"OpenAI Chat Completions"| Proxy["numes-free-failover<br/>127.0.0.1:8787"]
-    Proxy --> Guard{"id 以 :free 结尾？<br/>max_price = 0？"}
-    Guard -->|"否"| Refused["400 拒绝"]
-    Guard -->|"是"| Chain["实时 chain（自动发现）<br/>每个 pool 保持 sticky"]
-    Chain --> Attempt["尝试下一个 :free 模型"]
-    Attempt -->|"有响应"| Response["把响应返回给 DSH"]
-    Attempt -->|"全部失败"| Wait["等待 5s → 10s → 15s → 30s → 1m → 2m → 5m<br/>遵守 Retry-After"]
-    Wait --> Attempt
-    Attempt -->|"401 / 402 / 403"| Stop["立即停止"]
-    Proxy -->|"Bearer key（不记录日志）"| Numes["Numes API → free providers → $0"]
+```
+                        DSH (agent, coding sessions)
+                                      │  OpenAI Chat Completions
+                                      ▼
+                  ┌───────────────────────────────────────┐
+                  │  numes-free-failover  127.0.0.1:8787  │
+                  │                                       │
+                  │  guard: id ends with ":free"?         │── no ──▶ 400 refused
+                  │  guard: max_price {0,0} always        │
+                  │                                       │
+                  │  chain: live, auto-discovered         │
+                  │  (auto-discovered, sticky)            │
+                  │                                       │
+                  │  all failed? ─▶ wait ─▶ retry         │
+                  │  5s→10s→15s→30s→1m→2m→5m→5m…          │
+                  │  (Retry-After honoured)               │
+                  │                                       │
+                  │  401/402/403? ──▶ stop now            │
+                  └───────────────────────────────────────┘
+                                      │  Bearer key (never logged)
+                                      ▼
+                     Numes API ──▶ free providers ──▶ $0
 ```
 
 ## 🎛️ 调优

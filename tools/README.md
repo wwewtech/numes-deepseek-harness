@@ -2,12 +2,11 @@
 
 Local OpenAI-compatible endpoint that tries every **`:free`** Numes model in turn until one answers — and if they all fail, waits and tries again with an exponential backoff, forever, instead of giving up.
 
-```mermaid
-flowchart LR
-    Client["DSH / curl"] --> Proxy["127.0.0.1:8787<br/>numes-free-failover<br/>provider.max_price = 0 on every request"]
-    Proxy -->|"one attempt per :free model"| Numes["Numes :free models"]
-    Numes -->|"all failed"| Wait["wait 5s → 10s → … → 5m<br/>then retry"]
-    Wait --> Proxy
+```
+DSH (or curl) ──▶ 127.0.0.1:8787 ──▶ Numes :free models, one per attempt
+                  (this script)      │
+                                     ├─ provider.max_price {0,0} on every request
+                                     └─ all failed? wait 5s→10s→…→5m… and retry
 ```
 
 ## Why it exists
