@@ -97,12 +97,12 @@ catalogue discovery: every 300s from GET /models
                   │  (Retry-After honoured)               │
                   │                                       │
                   │  401/402/403? ──→ stop now            │
-                  └──────┬─────────────────────────────┬──┘
-                         │                             │
-               Bearer NUMES_API_KEY        Bearer OPENROUTER_API_KEY
-                         ▼                             ▼
-            Numes API ─→ free providers   OpenRouter ─→ :free routes
-                         └──────────── $0 ─────────────┘
+                  └────┬─────────────────────────────┬────┘
+                       │                             │
+             Bearer NUMES_API_KEY        Bearer OPENROUTER_API_KEY
+                       ▼                             ▼
+          Numes API ─→ free providers   OpenRouter ─→ :free routes
+                       └───────────── $0 ────────────┘
 ```
 
 ### Free pools
