@@ -78,31 +78,21 @@ catalogue discovery: every 300s from GET /models
 
 ## 🏗️ How it works
 
-```
-                        DSH (agent, coding sessions)
-                                      │  OpenAI Chat Completions
-                                      ▼
-                    ┌─────────────────────────────────┐
-                    │  numes-free-failover  127.0.0.1:8787
-                    │                                 │
-                    │  guard: id ends with ":free"?   │── no ──▶ 400 refused
-                    │  guard: max_price {0,0} always  │
-                    │                                 │
-                    │  pools: Numes + OpenRouter      │
-                    │  one cross-pool chain, sticky   │
-                    │  per pool, auto-discovered      │
-                    │                                 │
-                    │  all failed? ─▶ wait ─▶ retry   │
-                    │  5s→10s→15s→30s→1m→2m→5m→5m…    │
-                    │  (Retry-After honoured)         │
-                    │                                 │
-                    │  401/402/403? ──▶ stop now      │
-                    └─────────────────────────────────┘
-                          │                        │
-                 Bearer NUMES_API_KEY    Bearer OPENROUTER_API_KEY
-                          ▼                        ▼
-              Numes API ─▶ free providers   OpenRouter ─▶ :free routes
-                          └────────── $0 ──────────┘
+```mermaid
+flowchart TD
+    DSH["DSH agent / coding session"] -->|"OpenAI Chat Completions"| Proxy["numes-free-failover<br/>127.0.0.1:8787"]
+    Proxy --> Guard{"Model id ends with :free?<br/>max_price = 0?"}
+    Guard -->|"no"| Refused["400 refused"]
+    Guard -->|"yes"| Pools["Pools: Numes + OpenRouter<br/>one cross-pool chain<br/>sticky per pool<br/>auto-discovered"]
+    Pools --> Attempt["Try next free model"]
+    Attempt -->|"answered"| Response["Stream response back to DSH"]
+    Attempt -->|"all failed"| Wait["Wait 5s → 10s → 15s → 30s → 1m → 2m → 5m<br/>Retry-After honoured"]
+    Wait --> Attempt
+    Attempt -->|"401 / 402 / 403"| Stop["Stop now"]
+    Proxy -->|"Bearer NUMES_API_KEY"| Numes["Numes API → free providers"]
+    Proxy -->|"Bearer OPENROUTER_API_KEY"| OpenRouter["OpenRouter → :free routes"]
+    Numes --> Zero["$0"]
+    OpenRouter --> Zero
 ```
 
 ### Free pools
