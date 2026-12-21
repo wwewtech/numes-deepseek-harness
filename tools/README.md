@@ -3,7 +3,7 @@
 Local OpenAI-compatible endpoint that tries every **`:free`** Numes model in turn until one answers — and if they all fail, waits and tries again with an exponential backoff, forever, instead of giving up.
 
 ```
-DSH (or curl) ──▶ 127.0.0.1:8787 ──▶ Numes :free models, one per attempt
+DSH (or curl) ──→ 127.0.0.1:8787 ──→ Numes :free models, one per attempt
                   (this script)      │
                                      ├─ provider.max_price {0,0} on every request
                                      └─ all failed? wait 5s→10s→…→5m… and retry

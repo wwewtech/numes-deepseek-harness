@@ -85,23 +85,23 @@ catalogue discovery: every 300s from GET /models
                   ┌───────────────────────────────────────┐
                   │  numes-free-failover  127.0.0.1:8787  │
                   │                                       │
-                  │  guard: id ends with ":free"?         │── no ──▶ 400 refused
+                  │  guard: id ends with ":free"?         │── no ──→ 400 refused
                   │  guard: max_price {0,0} always        │
                   │                                       │
                   │  pools: Numes + OpenRouter            │
                   │  one cross-pool chain, sticky         │
                   │  per pool, auto-discovered            │
                   │                                       │
-                  │  all failed? ─▶ wait ─▶ retry         │
+                  │  all failed? ─→ wait ─→ retry         │
                   │  5s→10s→15s→30s→1m→2m→5m→5m…          │
                   │  (Retry-After honoured)               │
                   │                                       │
-                  │  401/402/403? ──▶ stop now            │
+                  │  401/402/403? ──→ stop now            │
                   └──────┬─────────────────────────────┬──┘
                          │                             │
                Bearer NUMES_API_KEY        Bearer OPENROUTER_API_KEY
                          ▼                             ▼
-            Numes API ─▶ free providers   OpenRouter ─▶ :free routes
+            Numes API ─→ free providers   OpenRouter ─→ :free routes
                          └──────────── $0 ─────────────┘
 ```
 
